@@ -1,0 +1,35 @@
+FROM docker.io/nvidia/cuda:12.8.1-devel-ubuntu24.04 AS build
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git cmake build-essential \
+    && rm -rf /var/lib/apt/lists/*
+    
+ARG LLAMA_TAG=v0.7.0
+RUN git clone --depth 1 --branch ${LLAMA_TAG} \
+      https://github.com/ggml-org/llama.cpp.git /src
+      
+WORKDIR /src
+RUN cmake -B build \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DGGML_CUDA=ON \
+      -DCMAKE_CUDA_ARCHITECTURES=120 \
+      -DLLAMA_BUILD_SERVER=ON \
+      -DLLAMA_BUILD_TESTS=OFF \
+      -DLLAMA_BUILD_EXAMPLES=OFF \
+      -DLLAMA_CURL=OFF \
+      -DBUILD_SHARED_LIBS=OFF \
+ && cmake --build build --config Release --target llama-server -j$(nproc)
+
+FROM docker.io/nvidia/cuda:12.8.1-runtime-ubuntu24.04
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libgomp1 \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN useradd --system --uid 10001 --no-create-home --shell /usr/sbin/nologin llama
+
+COPY --from=build /src/build/bin/llama-server /usr/local/bin/llama-server
+
+USER llama
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/llama-server"]

@@ -1,0 +1,79 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: qwen-agent
+spec:
+  restartPolicy: Never
+  containers:
+    - name: qwen-serve
+      image: localhost/llama-server:v0.7.0-cuda128
+      args:
+        - --model
+        - /models/qwen.gguf
+        - --host
+        - "0.0.0.0"
+        - --port
+        - "8080"
+        - --n-gpu-layers
+        - "99"
+        - --ctx-size
+        - "16384"
+        - --temp
+        - "0.1"
+        - --parallel
+        - "1"
+      resources:
+        limits:
+          nvidia.com/gpu=all: 1
+      securityContext:
+        runAsUser: 10001
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+      volumeMounts:
+        - name: model
+          mountPath: /models/qwen.gguf
+          readOnly: true
+    - name: agent-loop
+      image: localhost/qwen-agent:v4
+      args:
+        - "Read every file in the current directory and summarize what they say."
+      env:
+        - name: LLAMA_API_URL
+          value: "http://127.0.0.1:8080/v1/chat/completions"
+        - name: MCP_FS_URL
+          value: "http://127.0.0.1:8000/mcp"
+        - name: LLAMA_HEALTH_URL
+          value: "http://127.0.0.1:8080/health"
+      securityContext:
+        runAsUser: 10001
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+    - name: mcp-fs
+      image: localhost/mcp-fs:v1
+      securityContext:
+        runAsUser: 10001
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop:
+            - ALL
+      volumeMounts:
+        - name: agent
+          mountPath: /data
+          readOnly: true
+
+
+  volumes:
+    - name: model
+      hostPath:
+        path: /home/valkyrie/models/Qwen2.5-Coder-14B-Instruct-Q5_K_M.gguf
+        type: File
+    - name: agent
+      hostPath:
+        path: /home/valkyrie/qwen-agent/sandbox
+        type: Directory
