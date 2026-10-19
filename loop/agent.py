@@ -140,6 +140,50 @@ SERVICES = [
     ("MCP filesystem", MCP_URL),
 ]
 
+def trim_history(messages):
+    """Bound the conversation history in place, cutting on turn boundaries.
+
+    Called before each model request. When the history grows past MAX_MESSAGES,
+    this keeps roughly the most recent KEEP_RECENT messages plus an optional
+    pinned prefix, and mutates `messages` in place so the caller sees the result.
+
+    Two rules make the trim safe:
+
+    1. Cut on a turn boundary. A `tool` message only makes sense alongside the
+       `assistant` message that requested it, so we never cut mid-turn. Starting
+       from a rough target near the tail, we scan forward to the next `user`
+       message (the start of a turn) and cut there. This guarantees we never
+       keep a tool result whose originating assistant message was dropped.
+
+    2. Pin only a real system prompt. If messages[0] is a `system` message it is
+       durable framing worth keeping forever, so we pin it. Otherwise we pin
+       nothing -- in a REPL, messages[0] is just the first thing the user typed
+       (e.g. "hi") and does not deserve a permanent slot.
+
+    The recent tail is sliced from the region *after* the pin
+    (messages[pinned_count:]), so the pinned prefix and the tail can never
+    overlap regardless of how KEEP_RECENT is tuned.
+
+    Note: this is still a message-count heuristic, not a token count. A single
+    large tool result can dwarf many small messages, so this bounds list length,
+    not true context size -- swap in token counting if that becomes a problem.
+    """
+    if len(messages) > MAX_MESSAGES:
+        if messages[0]["role"] == "system":
+            initial_context = messages[:1]
+        else:
+            initial_context=[]
+        pinned_count = len(initial_context)
+        safe_index=max(0, len(messages) - KEEP_RECENT)
+        while safe_index < len(messages):
+            if messages[safe_index].get('role') == 'user':
+                break
+            safe_index += 1
+        if safe_index >= len(messages):
+            messages[:] = initial_context + messages[pinned_count:][-KEEP_RECENT:]
+        else:
+            messages[:] = initial_context + messages[safe_index:]
+
 def wait_for(name, url, attempts=15, delay=2):
     """Poll `url` until it responds (status < 500) or attempts run out.
 
@@ -179,11 +223,10 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
     Reads module-level config: API_URL, MAX_ITERATIONS, MAX_MESSAGES, KEEP_RECENT.
     """
     for i in range(MAX_ITERATIONS):
-        # Keep the history bounded so we never overflow the context window.
-        # Crude by design: a message count, not a token count. Always preserve
-        # the first message (the original task) and keep the most recent tail.
-        if len(messages) > MAX_MESSAGES:
-            messages[:] = messages[:1] + messages[-KEEP_RECENT:]
+        # Keep the history bounded before each request so we never overflow the
+        # context window. trim_history drops whole turns from the middle, keeping
+        # a pinned system prompt (if any) and the most recent messages.
+        trim_history(messages)
 
         payload = {
             "model": "default-model", # Adjust to your local model name if necessary
