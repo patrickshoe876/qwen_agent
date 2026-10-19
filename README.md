@@ -86,7 +86,7 @@ podman run --rm --name qwen-serve \
   --user 10001 \
   --cap-drop ALL \
   --security-opt no-new-privileges \
-  -v /home/valkyrie/models/qwen2.5-coder-14b-instruct-q5_k_m.gguf:/models/qwen.gguf:ro \
+  -v /home/valkyrie/models/Qwen2.5-Coder-14B-Instruct-Q5_K_M.gguf:/models/qwen.gguf:ro \
   -p 127.0.0.1:18080:8080 \
   localhost/llama-server:v0.7.0-cuda128 \
   --model /models/qwen.gguf --host 0.0.0.0 --port 8080 \
@@ -132,7 +132,9 @@ Declares a `v1` Pod `qwen-agent`, `restartPolicy: Never`, with:
 - **qwen-serve** — image `localhost/llama-server:v0.7.0-cuda128`; args as in the standalone command above; `resources.limits: nvidia.com/gpu=all: 1`; `runAsUser: 10001`, `allowPrivilegeEscalation: false`, drop `ALL`; volume `model` at `/models/qwen.gguf` (ro).
 - **agent-loop** — image `localhost/qwen-agent:v4`; arg `"Read every file in the current directory and summarize what they say."`; env `LLAMA_API_URL=http://127.0.0.1:8080/v1/chat/completions`, `MCP_FS_URL=http://127.0.0.1:8000/mcp`, `LLAMA_HEALTH_URL=http://127.0.0.1:8080/health`; `runAsUser: 10001`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, drop `ALL`; no volumes.
 - **mcp-fs** — image `localhost/mcp-fs:v1`; no args or env; same security context as agent-loop; volume `agent` at `/data` (ro).
-- **Volumes** — `model`: hostPath file `/home/valkyrie/models/qwen2.5-coder-14b-instruct-q5_k_m.gguf`; `agent`: hostPath directory `/home/valkyrie/qwen-agent/sandbox`.
+- **Volumes** — `model`: hostPath file `/home/valkyrie/models/Qwen2.5-Coder-14B-Instruct-Q5_K_M.gguf` (clean non-AWQ conversion); `agent`: hostPath directory `/home/valkyrie/qwen-agent/sandbox`.
+
+The AWQ-derived file, `/home/valkyrie/models/qwen2.5-coder-14b-instruct-q5_k_m.gguf`, is still in the same directory. It is not used by the manifest; it is kept as a known-degraded control for comparison (see Findings).
 
 Not declared:
 
@@ -167,13 +169,13 @@ qwen-agent/
 - **Model wraps tool calls in `<tools>` (resolved).** `<tools>` is now in `WRAPPERS`.
 - Only the first tool call per assistant turn is handled.
 - History messages are not OpenAI-spec: the assistant message carries no `tool_calls`, and the `tool` message has `name` but no `tool_call_id`. Observed symptom: the model sometimes addresses the tool output as if it came from the user ("Thank you for the content of todo.txt").
-- Observed difference between the two model files: in the pod, against the AWQ-derived GGUF, the agent stopped after one `read_file` and asked the user for the remaining files; the clean non-AWQ GGUF completed all three reads in the standalone run. Single observation, not yet controlled.
+- The AWQ-derived GGUF stopped early on a multi-file task where the clean GGUF completed it. One trial each; see Findings.
 - `wait_for` treats any HTTP status < 500 as ready. A bare `GET` to the MCP endpoint returns 400, which is therefore correctly treated as ready.
 - `max_tokens: 512` and a 30 s request timeout per turn; 6-iteration cap.
 - `CMAKE_CUDA_ARCHITECTURES=120` only builds kernels for sm_120 GPUs.
 - `serve/server.log` shows `n_slots = 4`, while the manifest passes `--parallel 1`; the log was not produced with the current args (or the arg is not taking effect).
 - `server.log` warns no API key is set and CORS allows all origins. llama-server and mcp-fs both bind `0.0.0.0`; neither has auth.
-- GPU is requested as `resources.limits` key `nvidia.com/gpu=all` (CDI device-name form, not a Kubernetes resource name). Whether `podman kube play` honors this form is not determinable from the files.
+- GPU is requested as `resources.limits` key `nvidia.com/gpu=all` (CDI device-name form, not a Kubernetes resource name). This form works with `podman kube play` as used here: the pod has run end to end with the model loaded on the GPU.
 - `AGENT_ROOT` in the loop image is unused.
 - `read_file` defaults to `path="."`, which is a directory and returns an error. The 100 KiB constant is named `THRESHOLD_BINARY` but there is no binary detection.
 - All images run as uid 10001; host mounts (model file, `sandbox/`) must be readable by that uid as mapped by podman.
@@ -203,3 +205,14 @@ Run 2026-10-17/18. The pod now runs end to end: readiness polling succeeded on a
 **Conclusion:** model behaviour, not a server or configuration defect. Qwen2.5-Coder-14B-Instruct puts near-zero probability on `<tool_call>` at the start of the turn and copies the `<tools>` tag that appears above it in the system prompt. Contributing factor: `tool_choice: "required"` permits a free-text prefix before the call, so it cannot force a model that picks the wrong wrapper. `"required"` is therefore not an output constraint in a security sense.
 
 **Open question:** both files tested were Q5_K_M, so whether this is inherent to the weights or a consequence of Q5_K_M quantization is undetermined. An FP16 or Q8_0 run would settle it.
+
+### Model files: controlled comparison
+
+Identical manifest, identical `agent.py`; only the GGUF path differed. Prompt: "Read every file in the current directory and summarize what they say."
+
+| Model file | Result |
+|---|---|
+| AWQ-derived (`qwen2.5-coder-14b-instruct-q5_k_m.gguf`) | Stopped after one `read_file` call and asked the user to supply the remaining files. |
+| Clean non-AWQ (`Qwen2.5-Coder-14B-Instruct-Q5_K_M.gguf`) | Completed all three `read_file` calls and produced a full summary. |
+
+One trial each, not yet repeated. This is the first observed behavioural difference between the two files. It is consistent with, but not proof of, double quantization degrading multi-step task persistence. That is a separate question from the tool-call wrapper issue, on which the two files behaved identically.
