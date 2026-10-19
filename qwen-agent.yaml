@@ -36,7 +36,7 @@ spec:
           mountPath: /models/qwen.gguf
           readOnly: true
     - name: agent-loop
-      image: localhost/qwen-agent:v4
+      image: localhost/qwen-agent:v5
       args:
         - "Read every file in the current directory and summarize what they say."
       env:
