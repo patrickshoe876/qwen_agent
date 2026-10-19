@@ -126,23 +126,26 @@ def extract_tool_call(content: str) -> dict | None:
     if "function" in data and isinstance(data["function"], dict):
         return data["function"]
     return None
-# 4. Initialize Execution Loop Setup
-prompt = sys.argv[1] if len(sys.argv) > 1 else "What files are in the current directory?"
-messages = [{"role": "user", "content": prompt}]
+
+# --- Model / agent configuration ---
 API_URL = os.environ.get("LLAMA_API_URL", "http://127.0.0.1:18080/v1/chat/completions")
-MAX_ITERATIONS = 6
+MAX_ITERATIONS = 6     # max model<->tool round-trips allowed within a single turn
+MAX_MESSAGES = 20      # trim the history once it grows beyond this many messages
+KEEP_RECENT = 10       # when trimming, how many of the most recent messages to keep
 
-print(f"User: {messages[0]['content']}\n" + "-"*40)
-
-# The retry before the loop, looking for 200
+# Health endpoint polled at startup to confirm the model server is up before we begin.
 HEALTH_URL = os.environ.get("LLAMA_HEALTH_URL", "http://127.0.0.1:18080/health")
-
 SERVICES = [
     ("model server", HEALTH_URL),
     ("MCP filesystem", MCP_URL),
 ]
 
 def wait_for(name, url, attempts=15, delay=2):
+    """Poll `url` until it responds (status < 500) or attempts run out.
+
+    Returns True once the service answers, False if it never became ready.
+    Used at startup to avoid firing requests at a server that is still booting.
+    """
     for n in range(attempts):
         try:
             r = requests.get(url, timeout=2)
@@ -154,80 +157,152 @@ def wait_for(name, url, attempts=15, delay=2):
         time.sleep(delay)
     return False
 
+# 5. The Agent Loop
+def run_turn(sid, messages, tool_schemas, allowed_names):
+    """Run one conversational turn to completion and return the answer text.
+
+    A turn is the model reasoning and calling tools repeatedly until it
+    produces a final answer or hits the iteration cap. Each round-trip appends
+    the model's reply and any tool output to `messages`, so the history grows
+    in place and the caller sees those updates.
+
+    Args:
+        sid:           MCP session id from mcp_initialize().
+        messages:      Conversation history (mutated in place).
+        tool_schemas:  Tool definitions sent to the model each request.
+        allowed_names: Set of tool names the model is permitted to call.
+
+    Returns:
+        Always a string the caller can print: the model's final answer, an
+        error notice, or a truncation notice if the iteration cap is reached.
+
+    Reads module-level config: API_URL, MAX_ITERATIONS, MAX_MESSAGES, KEEP_RECENT.
+    """
+    for i in range(MAX_ITERATIONS):
+        # Keep the history bounded so we never overflow the context window.
+        # Crude by design: a message count, not a token count. Always preserve
+        # the first message (the original task) and keep the most recent tail.
+        if len(messages) > MAX_MESSAGES:
+            messages[:] = messages[:1] + messages[-KEEP_RECENT:]
+
+        payload = {
+            "model": "default-model", # Adjust to your local model name if necessary
+            "messages": messages,
+            "tools": tool_schemas,
+            "temperature": 0.0,
+            "max_tokens": 512
+        }
+    
+        try:
+            response = requests.post(API_URL, json=payload, timeout=30)
+            response.raise_for_status()
+            resp_data = response.json()
+        except Exception as e:
+            # Network/HTTP failure: hand a readable message back to the caller.
+            return (f"API Error: {e}")
+
+        assistant_message = resp_data["choices"][0]["message"]
+        content = assistant_message.get("content") or ""
+        calls = assistant_message.get("tool_calls")
+
+        # Figure out whether the model wants to call a tool. Prefer the structured
+        # `tool_calls` field; fall back to parsing a tool call out of free-form text.
+        func_name = None
+        func_args = {}
+
+        if calls:
+            fn = calls[0].get("function", {})
+            func_name = fn.get("name")
+            func_args = fn.get("arguments", {})
+        else:
+            tool_call = extract_tool_call(content)
+            if tool_call:
+                func_name = tool_call.get("name")
+                func_args = tool_call.get("arguments", {})
+
+        if func_name:
+            # Handle stringified arguments (common in OpenAI payloads)
+            if isinstance(func_args, str):
+                try:
+                    func_args = json.loads(func_args)
+                except json.JSONDecodeError:
+                    func_args = {}
+
+            print(f"[Iteration {i+1}] LLM requested tool: {func_name} with args: {func_args}")
+
+            # Append assistant message to maintain context history
+            messages.append({"role": "assistant", "content": content})
+
+            # Validate function name against registry
+            if func_name in allowed_names:
+                tool_result = mcp_call_tool(sid, func_name, func_args)
+            else:
+                tool_result = {"error": f"Tool '{func_name}' not found in registry."}
+                print(f"Warning: {tool_result['error']}")
+
+            print(f"[Iteration {i+1}] Tool result: {json.dumps(tool_result)[:200]}")
+
+            # Feed the tool output back so the model can use it on the next round.
+            messages.append({
+                "role": "tool",
+                "name": func_name,
+                "content": json.dumps(tool_result)
+            })
+        else:
+            # No tool call means the model is done: this is the final answer.
+            return content
+
+    # Exhausted the iteration cap without a final answer.
+    return ("MAX_ITERATIONS hit, stopping loop.")
+
+# --- Startup: wait for dependencies, then open an MCP session ---
+# Block until every required service is reachable; bail out if any never comes up.
 for name, url in SERVICES:
     if not wait_for(name, url):
         print(f"{name} never became ready. Exiting.")
         sys.exit(1)
 
+# Open the MCP session once at startup and discover the available tools.
 sid = mcp_initialize()
 TOOL_SCHEMAS = mcp_list_tools(sid)
 allowed_names = {t["function"]["name"] for t in TOOL_SCHEMAS}
 print(f"Discovered {len(TOOL_SCHEMAS)} tools: {', '.join(sorted(allowed_names))}")
 
-# 5. The Agent Loop
-for i in range(MAX_ITERATIONS):
-    payload = {
-        "model": "default-model", # Adjust to your local model name if necessary
-        "messages": messages,
-        "tools": TOOL_SCHEMAS,
-        "temperature": 0.0,
-        "max_tokens": 512
-    }
-    
-    try:
-        response = requests.post(API_URL, json=payload, timeout=30)
-        response.raise_for_status()
-        resp_data = response.json()
-    except Exception as e:
-        print(f"API Error: {e}")
-        break
+# --- Entry point ---
+# Two modes:
+#   * Prompt given as a CLI arg  -> run a single turn and exit (container use).
+#   * No arg                     -> interactive REPL; `messages` persists across
+#                                   turns so the conversation accumulates context.
+if len(sys.argv) > 1:
+    prompt = sys.argv[1]
+    messages = [{"role": "user", "content": prompt}]
+    answer = run_turn(sid, messages, TOOL_SCHEMAS, allowed_names)
+    print(answer)
+else:
+    messages = []
+    while True:
+        try:
+            prompt = input("How can I help you today: ")
 
-    assistant_message = resp_data["choices"][0]["message"]
-    content = assistant_message.get("content") or ""
-    calls=assistant_message.get("tool_calls")
+            # Sentinel words exit the REPL.
+            if prompt.lower().strip() in ["quit", "exit"]:
+                print("\nExiting your coding agent. Goodbye!")
+                break
 
-    func_name = None
-    func_args = {}
-    
-    if calls:
-        fn = calls[0].get("function", {})
-        func_name = fn.get("name")
-        func_args = fn.get("arguments", {})
-    else:
-        tool_call = extract_tool_call(content)
-        if tool_call:
-            func_name = tool_call.get("name")
-            func_args = tool_call.get("arguments", {})
+            # Ignore blank input instead of sending it to the model.
+            if prompt.strip() == "":
+                print("\nPlease supply your query again: ")
+                continue
 
-    if func_name:
-        # Handle stringified arguments (common in OpenAI payloads)
-        if isinstance(func_args, str):
-            try:
-                func_args = json.loads(func_args)
-            except json.JSONDecodeError:
-                func_args = {}
+            messages.append({"role": "user", "content": prompt})
+            answer = run_turn(sid, messages, TOOL_SCHEMAS, allowed_names)
+            print(answer)
 
-        print(f"[Iteration {i+1}] LLM requested tool: {func_name} with args: {func_args}")
-
-        # Append assistant message to maintain context history
-        messages.append({"role": "assistant", "content": content})
-
-        # Validate function name against registry
-        if func_name in allowed_names:
-            tool_result = mcp_call_tool(sid, func_name, func_args)
-        else:
-            tool_result = {"error": f"Tool '{func_name}' not found in registry."}
-            print(f"Warning: {tool_result['error']}")
-
-        print(f"[Iteration {i+1}] Tool result: {json.dumps(tool_result)[:200]}")
-
-        # Append tool output to the message history
-        messages.append({
-            "role": "tool",
-            "name": func_name,
-            "content": json.dumps(tool_result)
-        })
-    else:
-        # No tool call detected; this is the final answer
-        print(f"\nFinal Assistant Answer:\n{content}")
-        break
+        # Ctrl-D (end of input): leave the REPL.
+        except EOFError:
+            print("\nEnd of input detected via shortcut. Goodbye!")
+            break
+        # Ctrl-C: abandon the current turn and return to the prompt, don't exit.
+        except KeyboardInterrupt:
+            print("\nAction cancelled....")
+            continue
