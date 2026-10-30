@@ -54,7 +54,7 @@ spec:
           drop:
             - ALL
     - name: mcp-fs
-      image: localhost/mcp-fs:v1
+      image: localhost/mcp-fs:v2
       securityContext:
         runAsUser: 10001
         readOnlyRootFilesystem: true
@@ -65,7 +65,7 @@ spec:
       volumeMounts:
         - name: agent
           mountPath: /data
-          readOnly: true
+          readOnly: false
 
 
   volumes:

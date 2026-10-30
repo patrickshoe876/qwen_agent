@@ -222,6 +222,8 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
 
     Reads module-level config: API_URL, MAX_ITERATIONS, MAX_MESSAGES, KEEP_RECENT.
     """
+    last_sig=""
+    last_result={}
     for i in range(MAX_ITERATIONS):
         # Keep the history bounded before each request so we never overflow the
         # context window. trim_history drops whole turns from the middle, keeping
@@ -275,13 +277,16 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
 
             # Append assistant message to maintain context history
             messages.append({"role": "assistant", "content": content})
-
-            # Validate function name against registry
-            if func_name in allowed_names:
-                tool_result = mcp_call_tool(sid, func_name, func_args)
+            current_sig = (func_name, json.dumps(func_args, sort_keys=True))
+            if current_sig == last_sig and "error" in last_result:
+                tool_result = {"error": "This tool call failed, try something else."}
             else:
-                tool_result = {"error": f"Tool '{func_name}' not found in registry."}
-                print(f"Warning: {tool_result['error']}")
+                # Validate function name against registry
+                if func_name in allowed_names:
+                    tool_result = mcp_call_tool(sid, func_name, func_args)
+                else:
+                    tool_result = {"error": f"Tool '{func_name}' not found in registry."}
+                    print(f"Warning: {tool_result['error']}")
 
             print(f"[Iteration {i+1}] Tool result: {json.dumps(tool_result)[:200]}")
 
@@ -291,6 +296,8 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
                 "name": func_name,
                 "content": json.dumps(tool_result)
             })
+            last_sig = current_sig
+            last_result = tool_result
         else:
             # No tool call means the model is done: this is the final answer.
             return content
