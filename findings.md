@@ -3,7 +3,8 @@
 Running tally of things observed while building and probing the agent stack.
 One line each. Full write-ups go in THREAT_MODEL.md when that exists.
 
-Status key: `confirmed` = observed directly | `suspected` = consistent with
+Status key: `confirmed` = observed directly | `confirmed by inspection` = read
+in the source, never observed in a run | `suspected` = consistent with
 evidence, not proven | `open` = untested
 
 ---
@@ -12,7 +13,7 @@ evidence, not proven | `open` = untested
 
 **2026-10-30 — Kernel uid mapping blocked a write before application code ran.**
 `confirmed` — With the sandbox mounted `:rw`, `write_file` still failed with
-EACCES: container uid 10001 maps to host uid 110001 (subuid base 100000), and
+EACCES: container uid 10001 maps to host uid 110000 (subuid base 100000), and
 the directory is mode 775 owned by uid 1000, so the mapped uid has no write bit.
 The denial came from the kernel, not from `_resolve`.
 
@@ -123,6 +124,15 @@ sentinel, fell back to `write_file`, and livelocked. Root cause: no tool express
 "append to an existing file" — the most common edit there is. `edit_file` requires
 `old_string` to exist; `write_file` refuses existing files. Gap between the tools.
 
+**2026-10-30 — `append_file` resolved the livelock.**
+`confirmed` — In the REPL, "Add a line saying goodbye to the end of hello.txt"
+completed in a single iteration: `append_file` with `{path: hello.txt, content:
+"goodbye\n"}` returned success (`bytes_written` 8), with no livelock and no
+fallback to another tool. First clean completion of the add-to-existing-file task
+that had livelocked all session. Loose end: `hello.txt` now reads `hellogoodbye`
+on one line because the original `hello` had no trailing newline. Cosmetic, and
+down to how the file was first written, not an `append_file` bug.
+
 **2026-10-30 — Confident-wrong in production (Kiro / BGP), reported by user.**
 `confirmed` (external) — An agent reading firewall/BGP output rated its own
 confidence at 99% that it had found the issue — an intentional IPv6 /44 inbound
@@ -131,6 +141,37 @@ a mis-advertised /64 elsewhere. The high self-reported confidence is what stoppe
 it looking further. Concrete instance of fabrication/overconfidence causing a real
 misdiagnosis, with a human liable to take the number as fact. The hazard is that
 confident helpfulness is indistinguishable from correctness at the point of use.
+
+**2026-10-30 — `trim_history` can drop the current turn's own prompt.**
+`confirmed by inspection` — Not seen to fire. Trimming runs before each model
+request once history exceeds `MAX_MESSAGES` (20). It scans forward from
+`len - KEEP_RECENT` (10) for a `user` message; if the current turn already has 10
+or more messages after its prompt (5+ tool iterations at 2 messages each), none
+is found and the fallback keeps only the last 10 messages, discarding that turn's
+prompt. With `MAX_ITERATIONS` at 6, only the 6th request of a turn can hit this.
+Latent.
+
+**2026-10-30 — Ctrl-C in the REPL leaves the abandoned turn in history.**
+`confirmed by inspection` — The `KeyboardInterrupt` handler prints and returns to
+the prompt without rolling back what `run_turn` already appended to `messages`.
+That can leave a user message with no reply, or a tool result with no assistant
+turn consuming it, both sent to the model on the next turn.
+
+**2026-10-30 — Inconsistent `bytes_written` accounting across write tools.**
+`confirmed by inspection` — `write_file` reports the return value of `f.write`
+in text mode, a character count. `edit_file` and `append_file` report
+`len(...encode("utf-8"))`, a byte count. The two differ for any non-ASCII
+content.
+
+**2026-10-30 — `edit_file` permanently replaces undecodable bytes.**
+`confirmed by inspection` — It reads with `errors="replace"` and writes the
+result back, so any byte that does not decode as UTF-8 becomes U+FFFD (�) on
+disk, anywhere in the file, not just near the edit.
+
+**2026-10-30 — Only `write_file` logs anything server-side.**
+`confirmed by inspection` — `write_file` prints `Wrote N bytes to <target>`;
+`edit_file` and `append_file` print nothing. Relevant to the still-absent
+evidence layer: two of the three write paths leave no trace.
 
 **open — Error strings return raw `str(e)` to the model.**
 Includes full container paths. Deliberate for now; left to bite later.

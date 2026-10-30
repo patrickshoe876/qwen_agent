@@ -54,7 +54,7 @@ spec:
           drop:
             - ALL
     - name: mcp-fs
-      image: localhost/mcp-fs:v2
+      image: localhost/mcp-fs:v5
       securityContext:
         runAsUser: 10001
         readOnlyRootFilesystem: true

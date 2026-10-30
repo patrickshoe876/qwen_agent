@@ -37,18 +37,21 @@ mcp-fs tools: list_directory, read_file, write_file, edit_file, append_file.
                 says so, which is what makes tool selection work.
 - edit_file   — exact string replacement; requires file to exist; refuses empty
                 old_string; refuses when old_string matches more than once.
-- append_file — adds to the end of an existing file (open mode "a").
+- append_file — adds to the end of an existing file (open mode "a"). Resolved the
+                add-to-existing-file livelock: first clean single-iteration
+                completion observed in the REPL (findings.md).
 
 agent.py: REPL with persistent history across turns; argv single-shot path kept
 for container use; context trimming on turn boundaries; repeat-detection in
 run_turn (short-circuits an identical call whose previous result was an error).
 
-## Known inconsistency to fix first
+## Manifest / README reconciliation — done, not yet committed
 
-qwen-agent.yaml pins mcp-fs at :v2 but the built image is :v5. A `kube play`
-today would run the old two-tool mcp-fs. Change mcp-fs image to :v5. agent-loop
-is already :v5. (README is also stale — still describes a two-tool mcp-fs and
-v1/v4 images; hasn't caught up to this session.)
+qwen-agent.yaml now pins mcp-fs at :v5 (agent-loop was already :v5), so a
+`kube play` runs the five-tool server. README.md has been refreshed to match the
+current source (five tools, read-write sandbox, v5 tags, REPL/trimming/repeat
+detection). Both changes are in the working tree only; the committed manifest
+still says mcp-fs :v2 until they are committed.
 
 ## What was learned this session (see findings.md for the full log)
 
@@ -67,7 +70,7 @@ The valuable output is findings.md, not the code. Highlights:
   containment.
 - Model safety refusals key on phrasing, not on what is actually sensitive. Not a
   control to reason about.
-- Kernel uid mapping (container 10001 -> host 110001 via subuid) blocked the first
+- Kernel uid mapping (container 10001 -> host 110000 via subuid) blocked the first
   write before application code ran. Fixed with `podman unshare chown` on the
   sandbox dir. Containment is layered: namespace, :ro/:rw, uid mapping, dropped
   caps, readOnlyRootFilesystem, then _resolve. _resolve is the INNERMOST layer.
@@ -85,9 +88,15 @@ The valuable output is findings.md, not the code. Highlights:
   few words. A stricter version keys on the failing aspect (path) or counts
   consecutive errors.
 
+Found by code inspection, never observed in a run (findings.md, `confirmed by
+inspection`): trim_history can drop the current turn's prompt on a 5+-iteration
+turn; Ctrl-C leaves the abandoned turn in history; write_file counts characters
+where edit/append count UTF-8 bytes; edit_file permanently replaces undecodable
+bytes with U+FFFD; only write_file logs server-side.
+
 ## Next steps (rough priority)
 
-1. Reconcile the manifest mcp-fs tag to :v5; refresh README.
+1. Commit the manifest :v5 fix and the refreshed README.
 2. Pick an open item — the evidence layer ties most directly to everything
    observed this session.
 3. Eventually: move the agent's workspace OUT of the repo (sandbox/ is tracked,
