@@ -196,7 +196,7 @@ Resolved:
 - **Model wraps tool calls in `<tools>` (resolved).** `<tools>` is in `WRAPPERS`.
 - **Single prompt per run (resolved).** The REPL keeps history across turns; the argv path is kept for container use.
 - **Unbounded history (addressed).** `trim_history` caps the list at 20 messages, cutting on turn boundaries. It is a message count, not a token count, so one large tool result can still dominate the context.
-- **No path to modifying an existing file (addressed).** Create-only `write_file` livelocked the agent on "append to that file" tasks; `edit_file`, tightened docstrings, and then `append_file` were added in response. findings.md does not yet record a run confirming the livelock is gone.
+- **No path to modifying an existing file (resolved).** Create-only `write_file` livelocked the agent on "append to that file" tasks; `edit_file`, tightened docstrings, and then `append_file` were added in response. Confirmed in a REPL run: an add-a-line task completed in a single `append_file` call (see findings.md).
 
 Open (tracked in findings.md):
 

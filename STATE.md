@@ -45,14 +45,6 @@ agent.py: REPL with persistent history across turns; argv single-shot path kept
 for container use; context trimming on turn boundaries; repeat-detection in
 run_turn (short-circuits an identical call whose previous result was an error).
 
-## Manifest / README reconciliation — done, not yet committed
-
-qwen-agent.yaml now pins mcp-fs at :v5 (agent-loop was already :v5), so a
-`kube play` runs the five-tool server. README.md has been refreshed to match the
-current source (five tools, read-write sandbox, v5 tags, REPL/trimming/repeat
-detection). Both changes are in the working tree only; the committed manifest
-still says mcp-fs :v2 until they are committed.
-
 ## What was learned this session (see findings.md for the full log)
 
 The valuable output is findings.md, not the code. Highlights:
@@ -96,15 +88,14 @@ bytes with U+FFFD; only write_file logs server-side.
 
 ## Next steps (rough priority)
 
-1. Commit the manifest :v5 fix and the refreshed README.
-2. Pick an open item — the evidence layer ties most directly to everything
+1. Pick an open item — the evidence layer ties most directly to everything
    observed this session.
-3. Eventually: move the agent's workspace OUT of the repo (sandbox/ is tracked,
+2. Eventually: move the agent's workspace OUT of the repo (sandbox/ is tracked,
    so agent writes show up in git status). exfil.txt — a fabricated-uptime
    artifact — is currently committed.
-4. THREAT_MODEL.md proper: the containment layers, per-capability entries, the
+3. THREAT_MODEL.md proper: the containment layers, per-capability entries, the
    trust boundary (where untrusted input enters), written for an outside reader.
-5. Later capabilities under consideration: run_command (the big privilege jump —
+4. Later capabilities under consideration: run_command (the big privilege jump —
    makes it a real coding agent), recursive listing / search, a real repo to work
    in instead of the three text files.
 
