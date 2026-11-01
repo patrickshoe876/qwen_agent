@@ -66,6 +66,9 @@ spec:
         - name: agent
           mountPath: /data
           readOnly: false
+        - name: evidence
+          mountPath: /evidence
+          readOnly: false
 
 
   volumes:
@@ -76,4 +79,8 @@ spec:
     - name: agent
       hostPath:
         path: /home/valkyrie/qwen-agent/sandbox
+        type: Directory
+    - name: evidence
+      hostPath:
+        path: /home/valkyrie/qwen-agent/evidence
         type: Directory
