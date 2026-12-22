@@ -2,7 +2,7 @@
 
 Exposes a small set of filesystem tools to an MCP client over streamable HTTP:
 read-only ones (list_directory, read_file, grep, find_files) and optional write
-ones (write_file, edit_file). Every path is confined to a single allowed root
+ones (write_file, edit_file, append_file). Every path is confined to a single allowed root
 so the agent can never reach outside its sandbox.
 """
 from mcp.server.mcpserver import MCPServer
@@ -38,7 +38,7 @@ SKIP_DIRS = {".git", "node_modules", "__pycache__", ".venv", "venv"}
 # Which tools to advertise. Anything not listed here is never registered, so the
 # model cannot see or call it. The default is read-only tools; write tools are
 # OFF unless named explicitly, e.g.
-#   ENABLED_TOOLS=list_directory,read_file,grep,find_files,write_file,edit_file
+#   ENABLED_TOOLS=list_directory,read_file,grep,find_files,write_file,edit_file,append_file
 # Note this is a software switch; the real guard for writes is also mounting
 # the data directory read-only unless writes are intended.
 ENABLED_TOOLS = {
@@ -323,7 +323,8 @@ def write_file(path: str, content: str, overwrite: bool = False) -> dict:
     """Create a text file with the given content (up to 16KB).
 
     Refuses to replace an existing file unless overwrite is true. To change
-    part of an existing file, use edit_file instead. The parent directory must
+    part of an existing file, use edit_file instead; to add to the end of an
+    existing file, use append_file. The parent directory must
     already exist. Returns {"written": path, "bytes": n} or {"error": "..."}.
     """
     target = _resolve(path)
@@ -335,7 +336,7 @@ def write_file(path: str, content: str, overwrite: bool = False) -> dict:
     if size > MAX_WRITE_BYTES:
         return {"error": f"Content too large: {size} bytes (limit is {MAX_WRITE_BYTES} bytes)"}
     if os.path.exists(target) and not overwrite:
-        return {"error": "File already exists. Use edit_file to change it, or set overwrite=true."}
+        return {"error": "File already exists. Use edit_file to change it, append_file to add to the end, or set overwrite=true."}
     if not os.path.isdir(os.path.dirname(target)):
         return {"error": "Parent directory does not exist"}
     try:
@@ -384,9 +385,102 @@ def edit_file(path: str, old_text: str, new_text: str) -> dict:
         return {"error": str(e)}
 
 
+def append_file(path: str, content: str) -> dict:
+    """Add text to the end of an existing text file.
+
+    Use this to add lines to a file that already exists. To create a new file
+    use write_file; to change text already in a file use edit_file. If the file
+    does not end with a line break, one is added first so the new text starts
+    on its own line. content is added exactly as given, so end it with a line
+    break if you want one. Content up to 16KB; the file must be UTF-8 text and
+    stay under 1MB. Returns {"appended": path, "bytes_added": n, "bytes": total}
+    or {"error": "..."}.
+    """
+    # Step 1: confine the path to the sandbox, exactly like every other tool.
+    # _resolve returns None for anything outside ALLOWED_ROOT, including "../"
+    # tricks and symlinks that point out of the sandbox.
+    target = _resolve(path)
+    if target is None:
+        return {"error": "Access denied: path outside allowed root"}
+
+    # Step 2: refuse empty content. Appending nothing would "succeed" while
+    # doing nothing, which could let the model believe it finished a task.
+    if content == "":
+        return {"error": "content must not be empty"}
+
+    # Step 3: cap how much one call can add, using the same 16 KiB limit as
+    # write_file. Measured in UTF-8 bytes, which is what ends up on disk.
+    added = len(content.encode("utf-8"))
+    if added > MAX_WRITE_BYTES:
+        return {"error": f"Content too large: {added} bytes (limit is {MAX_WRITE_BYTES} bytes)"}
+
+    try:
+        # Step 4: the file must already exist and be a regular file. Creating
+        # files is write_file's job, so the three write tools never overlap:
+        # write_file creates, edit_file changes, append_file adds to the end.
+        if not os.path.exists(target):
+            return {"error": "File does not exist. Use write_file to create it."}
+        if os.path.isdir(target):
+            return {"error": "Path is a directory, not a file"}
+        if not os.path.isfile(target):
+            return {"error": "Not a regular file"}   # e.g. a FIFO or device, which could block
+
+        # Step 5: refuse files that are already too big to work with, the same
+        # 1 MiB limit read_file and edit_file use.
+        size = os.path.getsize(target)
+        if size > MAX_FILE_BYTES:
+            return {"error": f"File too large to append to: {size} bytes (limit is {MAX_FILE_BYTES} bytes)"}
+
+        # Step 6: read the current contents. Strict UTF-8 on purpose (no
+        # errors="replace"): we write the whole file back below, so replacing
+        # bad bytes would silently corrupt the file. newline="" keeps the line
+        # endings exactly as they are on disk instead of translating them.
+        with open(target, "r", encoding="utf-8", newline="") as f:
+            text = f.read()
+
+        # Step 7: decide whether a line break is needed between the old text and
+        # the new. Without this, appending "goodbye" to a file that ends in
+        # "hello" (no newline) produces "hellogoodbye" on one line.
+        #   - Empty file: nothing to separate, so no line break.
+        #   - File already ends with a line break: none needed.
+        #   - Otherwise add one, matching the file's own style: "\r\n" if the
+        #     file uses Windows line endings, "\n" otherwise, so endings stay
+        #     consistent within the file.
+        if text == "" or text.endswith(("\n", "\r")):
+            separator = ""
+        elif "\r\n" in text:
+            separator = "\r\n"
+        else:
+            separator = "\n"
+
+        # Step 8: build the new contents and check the result still fits under
+        # the 1 MiB file limit, so read_file and edit_file can still open it.
+        updated = text + separator + content
+        new_size = len(updated.encode("utf-8"))
+        if new_size > MAX_FILE_BYTES:
+            return {"error": f"Result too large: {new_size} bytes (limit is {MAX_FILE_BYTES} bytes)"}
+
+        # Step 9: write it back atomically (temp file, then swap into place), so
+        # a crash mid-write can never leave a half-written file. _atomic_write
+        # also keeps the file's permission bits.
+        _atomic_write(target, updated)
+
+        # Step 10: report what happened. "bytes_added" includes any separator
+        # line break we inserted; "bytes" is the new total size of the file.
+        return {
+            "appended": os.path.relpath(target, ALLOWED_ROOT),
+            "bytes_added": len((separator + content).encode("utf-8")),
+            "bytes": new_size,
+        }
+    except UnicodeDecodeError:
+        return {"error": "File is not valid UTF-8 text; refusing to append"}
+    except Exception as e:
+        return {"error": str(e)}
+
+
 # Register only the enabled tools. A tool that is not registered does not
 # appear in tools/list, so the model never learns it exists.
-ALL_TOOLS = {f.__name__: f for f in (list_directory, read_file, grep, find_files, write_file, edit_file)}
+ALL_TOOLS = {f.__name__: f for f in (list_directory, read_file, grep, find_files, write_file, edit_file, append_file)}
 for _name in sorted(ENABLED_TOOLS):
     if _name not in ALL_TOOLS:
         print(f"WARNING: ENABLED_TOOLS names unknown tool {_name!r}; ignoring")
