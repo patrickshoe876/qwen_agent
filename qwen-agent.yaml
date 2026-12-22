@@ -57,7 +57,7 @@ spec:
       image: localhost/mcp-fs:v1
       env:
         - name: ENABLED_TOOLS
-          value: "list_directory,read_file,grep,find_files,write_file,edit_file"
+          value: "list_directory,read_file,grep,find_files,write_file,edit_file,append_file"
       securityContext:
         runAsUser: 10001
         readOnlyRootFilesystem: true
