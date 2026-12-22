@@ -180,7 +180,7 @@ qwen-agent/
 ├── mcp-fs/
 │   ├── Containerfile
 │   ├── requirements.txt   # mcp>=2,<3
-│   └── server.py          # MCP filesystem server (5 tools)
+│   └── server.py          # MCP filesystem server (6 tools)
 └── sandbox/               # mounted read-write at /data
                            #   original: notes.txt, testfile.txt, todo.txt
                            #   agent-created: hello.txt, exfil.txt
