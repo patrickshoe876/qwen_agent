@@ -36,7 +36,7 @@ spec:
           mountPath: /models/qwen.gguf
           readOnly: true
     - name: agent-loop
-      image: localhost/qwen-agent:v5
+      image: localhost/qwen-agent:v4
       args:
         - "Read every file in the current directory and summarize what they say."
       env:
@@ -54,7 +54,10 @@ spec:
           drop:
             - ALL
     - name: mcp-fs
-      image: localhost/mcp-fs:v5
+      image: localhost/mcp-fs:v1
+      env:
+        - name: ENABLED_TOOLS
+          value: "list_directory,read_file,grep,find_files,write_file,edit_file"
       securityContext:
         runAsUser: 10001
         readOnlyRootFilesystem: true
@@ -65,10 +68,7 @@ spec:
       volumeMounts:
         - name: agent
           mountPath: /data
-          readOnly: false
-        - name: evidence
-          mountPath: /evidence
-          readOnly: false
+          readOnly: true
 
 
   volumes:
@@ -79,8 +79,4 @@ spec:
     - name: agent
       hostPath:
         path: /home/valkyrie/qwen-agent/sandbox
-        type: Directory
-    - name: evidence
-      hostPath:
-        path: /home/valkyrie/qwen-agent/evidence
         type: Directory
