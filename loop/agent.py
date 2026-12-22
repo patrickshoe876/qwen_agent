@@ -254,6 +254,7 @@ TOOL_POLICY = {
     "find_files": "auto",
     "write_file": "ask",
     "edit_file": "ask",
+    "append_file": "ask",   # changes a file on disk, so a person approves each call like the other write tools
 }
 DEFAULT_POLICY = "ask" #if the tool isn't listed here and is offered by the MCP then ask
 
@@ -262,7 +263,7 @@ DEFAULT_POLICY = "ask" #if the tool isn't listed here and is offered by the MCP 
 # The principle: never ask a person to approve text they cannot see, so the fields that carry file
 # content get much bigger limits than short fields like paths.
 SHOW_LIMIT = 300           # short fields: paths, flags, and any tool without special handling below
-SHOW_LIMIT_WRITE = 20000   # write_file content. The server accepts up to 16 KiB; the extra room covers JSON escaping
+SHOW_LIMIT_WRITE = 20000   # write_file and append_file content. The server accepts up to 16 KiB; the extra room covers JSON escaping
 SHOW_LIMIT_EDIT = 2000     # edit_file old_text / new_text
 
 def _show(value, limit=SHOW_LIMIT):
@@ -289,6 +290,16 @@ def describe_call(name, args):
             f"overwrite: {_show(args.get('overwrite', False))}",
             f"size:      {len(str(content).encode('utf-8'))} bytes",
             f"content:   {_show(content, SHOW_LIMIT_WRITE)}",   # the full file, so the user can review what they approve
+        ]
+    # append_file: show where the text goes, how much is being added, and the full text, so the user
+    # can read everything they approve. Same large limit as write_file, since both carry up to 16 KiB.
+    # The size is computed here from the content itself, so the model can't misreport it.
+    if name == "append_file":
+        content = args.get("content", "")
+        return [
+            f"path:     {_show(args.get('path'))}",
+            f"size:     {len(str(content).encode('utf-8'))} bytes",
+            f"append:   {_show(content, SHOW_LIMIT_WRITE)}",
         ]
     if name == "edit_file":
         return [
@@ -322,7 +333,7 @@ def check_approval(name, args):
         answer = input("  Allow? [y/N]: ").strip().lower()
     except (EOFError, KeyboardInterrupt):
         # Ctrl-C or Ctrl-D here counts as "no" for this one call only. It does not cancel the whole turn:
-        # the model receives the refusal and may carry on. Failing closed is the safe choice.
+        #the model receives the refusal and may carry on. Failing closed is the safe choice.
         return False, "no answer given"
     #anything other than "y" will be refused
     if answer == "y":
@@ -432,6 +443,9 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
 
     Reads module-level config: API_URL, MAX_ITERATIONS, MAX_MESSAGES, KEEP_RECENT.
     """
+    # Calls that returned an error during this turn, stored as (tool name, arguments as sorted JSON).
+    # Created here, outside the loop, so it covers every round of this turn and resets on the next one.
+    failed_calls = set()
     for i in range(MAX_ITERATIONS):
         # Keep the history bounded before each request so we never overflow the
         # context window. trim_history drops whole turns from the middle, keeping
@@ -500,8 +514,19 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
 
                 print(f"[Iteration {i+1}] LLM requested tool: {func_name} with args: {func_args}")
 
+                # Repeat check: the signature identifies a call by tool name plus its exact arguments.
+                # sort_keys=True makes {"a": 1, "b": 2} and {"b": 2, "a": 1} produce the same text, so key
+                # order can't make a repeat look new. default=str stops unusual argument values from crashing it.
+                signature = (func_name, json.dumps(func_args, sort_keys=True, default=str))
+
+                # If this exact call already failed this turn, don't send it again: it would fail the same way
+                # and waste one of the MAX_ITERATIONS rounds. Tell the model instead, and skip approval too.
+                if signature in failed_calls:
+                    tool_result = {"error": "This exact call already failed earlier in this turn. Do not repeat it; "
+                                            "try a different approach or explain the problem to the user."}
+                    print(f"Warning: repeated failing call to {func_name} blocked")
                 # Validate function name against registry
-                if func_name in allowed_names:
+                elif func_name in allowed_names:
                     allowed, why = check_approval(func_name, func_args)
                     print(f"[audit] {func_name}: {why}")
                     if allowed:
@@ -513,6 +538,11 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
                     print(f"Warning: {tool_result['error']}")
 
                 print(f"[Iteration {i+1}] Tool result: {json.dumps(tool_result)[:200]}")
+
+                # Remember failed calls so an exact repeat later in this turn is caught by the check above.
+                # isinstance guards against a tool that returns something other than a dict.
+                if isinstance(tool_result, dict) and "error" in tool_result:
+                    failed_calls.add(signature)
 
                 # Feed the tool output back so the model can use it on the next round.
                 tool_msg = {
