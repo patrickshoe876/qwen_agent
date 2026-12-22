@@ -30,14 +30,17 @@ before editing — editing on two machines caused a split once.
 Flow: agent-loop --HTTP--> serve (chat/health); agent-loop --MCP--> mcp-fs --> /data.
 The agent never touches the filesystem directly; all file access goes through mcp-fs.
 
-## Status: working, with five tools
+## Status: working, with six tools
 
-mcp-fs tools: list_directory, read_file, write_file, edit_file, append_file.
-- write_file  — creates NEW files only (open mode "x"); refuses existing. Docstring
-                says so, which is what makes tool selection work.
+mcp-fs tools: list_directory, read_file, grep, find_files, write_file, edit_file.
+- write_file  — creates NEW files only unless overwrite=True. Docstring says so,
+                which is what makes tool selection work.
 - edit_file   — exact string replacement; requires file to exist; refuses empty
-                old_string; refuses when old_string matches more than once.
-- append_file — adds to the end of an existing file (open mode "a"). Resolved the
+                old_text; refuses when old_text matches more than once.
+- grep        — content search; caps at 200 results, 5000 files scanned, a 5s time
+                budget and a 200-character pattern.
+- find_files  — glob name search; caps at 200 results.
+- append_file — removed in the six-tool rewrite. Its introduction had resolved the
                 add-to-existing-file livelock: first clean single-iteration
                 completion observed in the REPL (findings.md).
 

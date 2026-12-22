@@ -67,7 +67,7 @@ confirm my findings.
 
 **Figure 1 — Data flow diagram**
 
-<img src="./media/dfd.png" width="620" alt="Data flow diagram: user, agent loop, llama.cpp server, MCP filesystem server and sandbox files, with four numbered trust boundaries" />
+<img src="./dfd.png" width="620" alt="Data flow diagram: user, agent loop, llama.cpp server, MCP filesystem server and sandbox files, with four numbered trust boundaries" />
 
 ## Assumptions
 
