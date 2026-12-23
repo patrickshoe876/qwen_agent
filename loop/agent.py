@@ -198,10 +198,12 @@ def count_tool_calls(text, allowed_names):
 
 def extract_tool_call(content: str, allowed_names: set[str]) -> dict | None:
     """Find and parse a tool call from text, tolerating various wrappers."""
-    #TEMP instrumentation: reset the discard count on every call, so an early return below leaves it at 0
+    # --- TEMP instrumentation: reset the discard count ---
+    #Reset the discard count on every call, so an early return below leaves it at 0
     #rather than the value from the previous reply.
     global _last_ignored
     _last_ignored = 0
+    # --- end TEMP instrumentation ---
     if not content:
         return None
 
@@ -236,7 +238,14 @@ def extract_tool_call(content: str, allowed_names: set[str]) -> dict | None:
 
 # --- TEMP instrumentation: loop call log ---
 # Observation only, to measure how often the model writes several tool calls in one reply and how many get dropped.
-# Not the evidence layer. To remove: delete this block, the two imports marked TEMP, and every line marked TEMP.
+# Not the evidence layer.
+# To remove, delete all three kinds of TEMP code:
+#   1. every region between a "# --- TEMP instrumentation: ... ---" line and the next
+#      "# --- end TEMP instrumentation ---" line, both sentinel lines included (this block is one);
+#   2. every line carrying an inline "#TEMP instrumentation" marker;
+#   3. the two TEMP-marked imports at the top of the file (uuid, datetime/timezone).
+# Then check: grep -n 'log_event\|RUN_ID\|LOOP_LOG_PATH\|_last_ignored\|uuid\|datetime' loop/agent.py
+# must return nothing. Any hit is a leftover reference that will fail at run time.
 #Where the records go. One JSON object per line, appended, so several runs can share one file.
 LOOP_LOG_PATH = os.environ.get("LOOP_LOG_PATH", "/evidence/loop-calls.jsonl")
 #One id per process, so the records from one run can be grouped. A REPL session is one run with many turns.
@@ -527,7 +536,8 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
             if tool_call:
                 pending.append((None, tool_call.get("name"), tool_call.get("arguments", {})))
 
-        #TEMP instrumentation: one record per iteration. The structured path runs every call it is given, so
+        # --- TEMP instrumentation: per-iteration record ---
+        #One record per iteration. The structured path runs every call it is given, so
         #nothing is discarded there. The text path runs only the first; extract_tool_call left the rest in
         #_last_ignored. A final answer (no tool call) is logged too, with tool None and 0 calls.
         if calls:
@@ -536,6 +546,7 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
         else:
             log_event("iteration", iteration=i + 1, path="text", tool=pending[0][1] if pending else None,
                       calls=len(pending) + _last_ignored, discarded=_last_ignored)
+        # --- end TEMP instrumentation ---
 
         if pending:
             # Record the assistant's request in the history first.
