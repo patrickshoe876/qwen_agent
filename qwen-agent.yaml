@@ -53,6 +53,10 @@ spec:
         capabilities:
           drop:
             - ALL
+      volumeMounts:
+        - name: evidence-loop
+          mountPath: /evidence
+          readOnly: false
     - name: mcp-fs
       image: localhost/mcp-fs:v7
       env:
@@ -69,7 +73,7 @@ spec:
         - name: agent
           mountPath: /data
           readOnly: false
-        - name: evidence
+        - name: evidence-mcp
           mountPath: /evidence
           readOnly: false
 
@@ -83,7 +87,11 @@ spec:
       hostPath:
         path: /home/valkyrie/qwen-agent/sandbox
         type: Directory
-    - name: evidence
+    - name: evidence-mcp
       hostPath:
-        path: /home/valkyrie/qwen-agent/evidence
+        path: /home/valkyrie/qwen-agent/evidence/mcp
+        type: Directory
+    - name: evidence-loop
+      hostPath:
+        path: /home/valkyrie/qwen-agent/evidence/loop
         type: Directory

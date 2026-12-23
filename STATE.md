@@ -75,8 +75,10 @@ for container use; context trimming on turn boundaries; repeat-detection in
 run_turn (short-circuits an identical call whose previous result was an error).
 Carries TEMP instrumentation writing batching data to /evidence/loop-calls.jsonl.
 That is measurement, not the evidence layer; removal instructions are in its block
-comment. The pod doesn't mount /evidence into agent-loop, so in the pod those
-writes fail silently.
+comment. The pod mounts host evidence/loop/ at /evidence in agent-loop (mcp-fs
+gets evidence/mcp/), so neither container can write the other's log.
+qwen-agent:v6 has no instrumentation, so nothing lands there unless the pod
+runs qwen-agent:v6-measure.
 
 ## What was learned this session (see findings.md for the full log)
 
@@ -154,8 +156,9 @@ An AWQ-derived file of the same model is kept as a known-degraded control.
   netns error otherwise).
 - Check `podman ps` and nvidia-smi for containers holding VRAM before starting
   the model.
-- The evidence/ directory must be writable by the uid podman maps 10001 to
-  (`podman unshare chown`, same as sandbox/), or mcp-fs exits with FATAL at start.
+- evidence/mcp/ and evidence/loop/ must both exist (hostPath type: Directory) and
+  be writable by the uid podman maps 10001 to (`podman unshare chown`, same as
+  sandbox/). If evidence/mcp/ is not writable, mcp-fs exits with FATAL at start.
 - readOnlyRootFilesystem must NOT be set on qwen-serve (CDI GPU injection needs
   to write symlinks and rebuild ld.so.cache).
 - Common commands are saved in the user's OneNote.
