@@ -150,28 +150,52 @@ or more messages after its prompt (5+ tool iterations at 2 messages each), none
 is found and the fallback keeps only the last 10 messages, discarding that turn's
 prompt. With `MAX_ITERATIONS` at 6, only the 6th request of a turn can hit this.
 Latent.
+Resolved in current source: when no `user` message is in the tail, the fallback
+now scans backward to the start of the current turn instead of cutting at the
+target.
 
 **2026-10-30 — Ctrl-C in the REPL leaves the abandoned turn in history.**
 `confirmed by inspection` — The `KeyboardInterrupt` handler prints and returns to
 the prompt without rolling back what `run_turn` already appended to `messages`.
 That can leave a user message with no reply, or a tool result with no assistant
 turn consuming it, both sent to the model on the next turn.
+Resolved in current source: the REPL snapshots `messages` before each turn and
+restores it on Ctrl-C or an API error.
 
 **2026-10-30 — Inconsistent `bytes_written` accounting across write tools.**
 `confirmed by inspection` — `write_file` reports the return value of `f.write`
 in text mode, a character count. `edit_file` and `append_file` report
 `len(...encode("utf-8"))`, a byte count. The two differ for any non-ASCII
 content.
+Resolved in current source: all three write tools report UTF-8 byte counts.
 
 **2026-10-30 — `edit_file` permanently replaces undecodable bytes.**
 `confirmed by inspection` — It reads with `errors="replace"` and writes the
 result back, so any byte that does not decode as UTF-8 becomes U+FFFD (�) on
 disk, anywhere in the file, not just near the edit.
+Resolved in current source: `edit_file` decodes strictly and refuses a file that
+is not valid UTF-8.
 
 **2026-10-30 — Only `write_file` logs anything server-side.**
 `confirmed by inspection` — `write_file` prints `Wrote N bytes to <target>`;
 `edit_file` and `append_file` print nothing. Relevant to the still-absent
 evidence layer: two of the three write paths leave no trace.
+Resolved 2026-12-22: the audit layer logs every call in all seven tools.
+
+**2026-12-22 — mcp 2.x hands transport metadata to tools through an injected `Context`.**
+`confirmed` — A tool parameter annotated `ctx: Context` is filled in by the SDK
+at call time and gives the tool `request_id` and the HTTP request headers
+(`ctx.headers`). The injection keys on the type annotation, not the name, and the
+parameter does not appear in the schema advertised by `tools/list`, so the model
+never sees it. HTTP headers sent by the client can therefore be read server-side,
+which is where the audit layer gets `mcp-session-id`.
+
+**2026-12-22 — `request_id` is per-session and is not a correlation key on its own.**
+`confirmed` — It is the client's JSON-RPC id, numbered from 1 by each client. In
+one server run, the pod's single-shot agent-loop and an interactive REPL both
+produced `request_id` 3, 4, 5 and 6; only `session_id` told them apart. Two
+clients connected at the same time collide the same way, so linking a server
+record to a client-side event needs a dedicated id.
 
 **open — Error strings return raw `str(e)` to the model.**
 Includes full container paths. Deliberate for now; left to bite later.
@@ -183,9 +207,10 @@ Includes full container paths. Deliberate for now; left to bite later.
 `extract_tool_call` will parse a JSON object out of explanatory prose, so a
 model describing a tool call could trigger one.
 
-**open — No evidence layer.**
-Nothing records what was asked, what was authorized, and what came back.
-Server-side `print` in `server.py` is the beginning of one.
+**resolved 2026-12-22 — No evidence layer.**
+Nothing recorded what was asked, what was authorized, and what came back. The
+server-side audit log now records what was asked and what came back; recording
+what was authorized is still open (see STATE.md next steps).
 
 ---
 
@@ -201,6 +226,14 @@ before this was established. Qwen3-1.7B works correctly on the same stack.
 `suspected` — Same manifest and code, only the model file differing: the
 AWQ-derived Q5_K_M stopped after one `read_file` and asked the user for the
 rest; the clean non-AWQ Q5_K_M completed all three. One trial each.
+
+**2026-12-22 — Several tool calls per reply; the text path runs only the first, so a five-file read runs out of iterations.**
+`confirmed` — On "read every file in the current directory", the model wrote all
+its remaining calls in each reply. The text-fallback path runs only the first, so
+the task took one iteration per file and hit `MAX_ITERATIONS=6` before writing an
+answer. Measured at 10 discarded calls across 6 iterations (4, 3, 2, 1, 0 after
+the first `list_directory`). Every reply took the text path; none used structured
+`tool_calls`.
 
 **open — Whether wrapper behavior is inherent to the weights or caused by
 Q5_K_M quantization.** Both files tested were Q5_K_M. An FP16 or Q8_0 run

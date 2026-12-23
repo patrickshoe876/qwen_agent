@@ -1,7 +1,7 @@
 # Project state — qwen-agent
 
 Hand-off snapshot for picking the project back up or briefing a fresh session.
-Last updated: 2026-10-30.
+Last updated: 2026-12-23.
 
 ## Goal
 
@@ -21,18 +21,23 @@ before editing — editing on two machines caused a split once.
 - serve/   llama.cpp llama-server, CUDA 12.8, sm_120. In-pod port 8080.
            Image localhost/llama-server:v0.7.0-cuda128.
 - mcp-fs/  MCP filesystem server, mcp 2.x SDK, streamable HTTP. In-pod port 8000.
-           Current image: localhost/mcp-fs:v5.
+           Current image: localhost/mcp-fs:v7.
            Root-confined by _resolve (realpath + prefix check).
-           Sandbox mounted at /data, now READ-WRITE.
+           Sandbox mounted at /data, READ-WRITE. Audit log mounted at
+           /evidence (outside the root, so no tool can reach it).
 - loop/    Hand-rolled agent loop + hand-rolled MCP client (JSON-RPC direct).
-           Current image: localhost/qwen-agent:v5.
+           Current image: localhost/qwen-agent:v6 (built without the TEMP
+           instrumentation block; localhost/qwen-agent:v6-measure has it).
 
 Flow: agent-loop --HTTP--> serve (chat/health); agent-loop --MCP--> mcp-fs --> /data.
+mcp-fs also appends one audit record per tool call to /evidence/mcp-fs.jsonl.
 The agent never touches the filesystem directly; all file access goes through mcp-fs.
 
-## Status: working, with six tools
+## Status: working, seven tools, server-side audit layer
 
-mcp-fs tools: list_directory, read_file, grep, find_files, write_file, edit_file.
+mcp-fs tools: list_directory, read_file, grep, find_files, write_file, edit_file,
+append_file. All seven enabled in the manifest via ENABLED_TOOLS (the server
+default is still the four read-only ones).
 - write_file  — creates NEW files only unless overwrite=True. Docstring says so,
                 which is what makes tool selection work.
 - edit_file   — exact string replacement; requires file to exist; refuses empty
@@ -40,13 +45,38 @@ mcp-fs tools: list_directory, read_file, grep, find_files, write_file, edit_file
 - grep        — content search; caps at 200 results, 5000 files scanned, a 5s time
                 budget and a 200-character pattern.
 - find_files  — glob name search; caps at 200 results.
-- append_file — removed in the six-tool rewrite. Its introduction had resolved the
-                add-to-existing-file livelock: first clean single-iteration
-                completion observed in the REPL (findings.md).
+- append_file — back. Adds to the end of an existing file only (creating is
+                write_file's job). Its introduction had resolved the
+                add-to-existing-file livelock (findings.md).
+
+Audit layer (mcp-fs/server.py, built 2026-12-22, image mcp-fs:v7):
+- Fail-closed startup: if EVIDENCE_PATH (default /evidence/mcp-fs.jsonl) can't be
+  opened for append, the server prints FATAL and exits before serving.
+- LOGGING_OK flag: every tool checks it first and returns "Tool temporarily
+  unavailable" if a log write has failed. The message deliberately doesn't say why.
+- log_event(tool, arguments, outcome, ctx, resolved_path, detail) runs before
+  every return in all seven tools. Record fields: ts, run_id, request_id,
+  session_id, tool, arguments, outcome, resolved_path, detail.
+- outcome vocabulary: `denied` only when _resolve returns None, `error` for any
+  other failure, `ok` for success.
+- _fingerprint replaces file text (content, old_text, new_text) with a byte
+  length and a 16-hex-char sha256 prefix. The log never holds file contents.
+- Every tool takes `ctx: Context = None`; mcp 2.x injects it, and it does not
+  appear in the advertised schemas (checked with tools/list).
+- Verified in a run: denied (/etc/os-release), error (missing file), append_file
+  ok with fingerprint and no payload. The pod's single-shot agent-loop and an
+  interactive REPL appear in one log, distinguished by session_id.
+
+The log records "asked" and "returned". It does not record "authorized": the
+approval gate is in agent.py and leaves no server-side trace.
 
 agent.py: REPL with persistent history across turns; argv single-shot path kept
 for container use; context trimming on turn boundaries; repeat-detection in
 run_turn (short-circuits an identical call whose previous result was an error).
+Carries TEMP instrumentation writing batching data to /evidence/loop-calls.jsonl.
+That is measurement, not the evidence layer; removal instructions are in its block
+comment. The pod doesn't mount /evidence into agent-loop, so in the pod those
+writes fail silently.
 
 ## What was learned this session (see findings.md for the full log)
 
@@ -77,28 +107,34 @@ The valuable output is findings.md, not the code. Highlights:
   NAME only).
 - Text-path parser executes the first { it finds — could fire on a tool call
   merely described in prose.
-- No evidence layer: nothing records what was asked, authorized, and returned.
-  Server-side print() in server.py is the seed of one.
+- Authorization is not recorded server-side. The audit log has what was asked and
+  what came back, but the approval decision lives only in agent.py's [audit] print.
 - Repeat-detection is per-signature; the model evades it by changing content by a
   few words. A stricter version keys on the failing aspect (path) or counts
   consecutive errors.
+- Text-path batching: the model writes several tool calls per reply and only the
+  first runs. A five-file read task uses up MAX_ITERATIONS=6 without answering
+  (findings.md, 2026-12-22).
 
-Found by code inspection, never observed in a run (findings.md, `confirmed by
-inspection`): trim_history can drop the current turn's prompt on a 5+-iteration
-turn; Ctrl-C leaves the abandoned turn in history; write_file counts characters
-where edit/append count UTF-8 bytes; edit_file permanently replaces undecodable
-bytes with U+FFFD; only write_file logs server-side.
+Resolved since 2026-10-30 (findings.md entries marked resolved): trim_history
+dropping the current turn's prompt; Ctrl-C leaving the abandoned turn in history;
+write_file counting characters instead of bytes; edit_file replacing undecodable
+bytes with U+FFFD; only write_file logging server-side; no evidence layer.
 
 ## Next steps (rough priority)
 
-1. Pick an open item — the evidence layer ties most directly to everything
-   observed this session.
-2. Eventually: move the agent's workspace OUT of the repo (sandbox/ is tracked,
+1. Record authorization server-side. Have the loop send a correlation id as an
+   HTTP header on each tools/call, read it from ctx.headers in log_event, and log
+   the approval decision under the same id. request_id can't be the key: it is
+   per-session and repeats across clients (findings.md).
+2. Fix text-path batching: run every call in a text reply (or raise the cap),
+   then remove the TEMP instrumentation from agent.py.
+3. Eventually: move the agent's workspace OUT of the repo (sandbox/ is tracked,
    so agent writes show up in git status). exfil.txt — a fabricated-uptime
    artifact — is currently committed.
-3. THREAT_MODEL.md proper: the containment layers, per-capability entries, the
+4. THREAT_MODEL.md proper: the containment layers, per-capability entries, the
    trust boundary (where untrusted input enters), written for an outside reader.
-4. Later capabilities under consideration: run_command (the big privilege jump —
+5. Later capabilities under consideration: run_command (the big privilege jump —
    makes it a real coding agent), recursive listing / search, a real repo to work
    in instead of the three text files.
 
@@ -118,6 +154,8 @@ An AWQ-derived file of the same model is kept as a known-degraded control.
   netns error otherwise).
 - Check `podman ps` and nvidia-smi for containers holding VRAM before starting
   the model.
+- The evidence/ directory must be writable by the uid podman maps 10001 to
+  (`podman unshare chown`, same as sandbox/), or mcp-fs exits with FATAL at start.
 - readOnlyRootFilesystem must NOT be set on qwen-serve (CDI GPU injection needs
   to write symlinks and rebuild ld.so.cache).
 - Common commands are saved in the user's OneNote.
