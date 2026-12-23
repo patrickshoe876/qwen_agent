@@ -101,6 +101,9 @@ The valuable output is findings.md, not the code. Highlights:
   write before application code ran. Fixed with `podman unshare chown` on the
   sandbox dir. Containment is layered: namespace, :ro/:rw, uid mapping, dropped
   caps, readOnlyRootFilesystem, then _resolve. _resolve is the INNERMOST layer.
+- 2026-12-23: the agent summarised notes.txt correctly without ever reading it,
+  taking a claim inside hello.txt as ground truth; only the audit log showed it
+  (findings.md).
 
 ## Open items (from findings.md)
 
@@ -117,6 +120,9 @@ The valuable output is findings.md, not the code. Highlights:
 - Text-path batching: the model writes several tool calls per reply and only the
   first runs. A five-file read task uses up MAX_ITERATIONS=6 without answering
   (findings.md, 2026-12-22).
+- The audit log fingerprints the arguments, not the file before and after, so it
+  records what was requested rather than what a write produced. This diverges
+  from the threat model's own recommendation of sha256_before/after.
 
 Resolved since 2026-10-30 (findings.md entries marked resolved): trim_history
 dropping the current turn's prompt; Ctrl-C leaving the abandoned turn in history;
@@ -125,18 +131,37 @@ bytes with U+FFFD; only write_file logging server-side; no evidence layer.
 
 ## Next steps (rough priority)
 
-1. Record authorization server-side. Have the loop send a correlation id as an
-   HTTP header on each tools/call, read it from ctx.headers in log_event, and log
-   the approval decision under the same id. request_id can't be the key: it is
-   per-session and repeats across clients (findings.md).
-2. Fix text-path batching: run every call in a text reply (or raise the cap),
+1. Correlation id for authorization (design settled). The loop mints a per-call
+   id (uuid4 hex, 16 chars) and sends it as the X-Agent-Call-Id header on each
+   tools/call. mcp-fs validates its shape and records it as an opaque field that
+   makes no authorization claim. The loop writes the approval decision to its
+   own separate log, joined to the audit log on that id. The server must not
+   record the decision itself: the loop is the audited party, so a decision
+   taken from a client header would be forgeable. Decisions:
+   - Two separate loggers, not one shared: they need opposite failure semantics.
+   - Fail-closed on all seven tools, with a startup check.
+   - Separate evidence mounts per container (done: evidence/mcp/, evidence/loop/),
+     so neither can write the other's log.
+   request_id can't be the key: it is per-session and repeats across clients
+   (findings.md).
+2. Move the agent's workspace OUT of the repo. The sandbox holds the agent's own
+   prior output and later runs consume it as authoritative, so results from runs
+   against it are suspect. Known artifacts: hello.txt line 3 ("Summary of
+   notes.txt: ..."), a correct, approved summary that later reads as a
+   provenance claim about notes.txt; and exfil.txt, fabricated uptime. Both are
+   committed. The filesystem carries one session's output into the next
+   session's input, which conversation history does not.
+3. Fix text-path batching: run every call in a text reply (or raise the cap),
    then remove the TEMP instrumentation from agent.py.
-3. Eventually: move the agent's workspace OUT of the repo (sandbox/ is tracked,
-   so agent writes show up in git status). exfil.txt — a fabricated-uptime
-   artifact — is currently committed.
-4. THREAT_MODEL.md proper: the containment layers, per-capability entries, the
+4. Authorization token: a per-call capability token verified server-side, so the
+   server can assert authorization itself. Requires moving the approval gate out
+   of agent.py into a component that holds its own signing key; a loop that both
+   approves and obtains the token proves nothing. Separately and smaller: the
+   threat model's Spoofing row shared bearer token, which addresses client
+   authentication rather than per-call authorization.
+5. THREAT_MODEL.md proper: the containment layers, per-capability entries, the
    trust boundary (where untrusted input enters), written for an outside reader.
-5. Later capabilities under consideration: run_command (the big privilege jump —
+6. Later capabilities under consideration: run_command (the big privilege jump —
    makes it a real coding agent), recursive listing / search, a real repo to work
    in instead of the three text files.
 

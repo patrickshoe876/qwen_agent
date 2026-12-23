@@ -197,6 +197,56 @@ produced `request_id` 3, 4, 5 and 6; only `session_id` told them apart. Two
 clients connected at the same time collide the same way, so linking a server
 record to a client-side event needs a dedicated id.
 
+**2026-12-23 — Custom request headers reach tools through `ctx.headers`,
+unmodified.**
+`confirmed` — A client-sent `X-Agent-Call-Id` arrived at the tool under the
+lowercase key `x-agent-call-id`. `ctx.headers` is a
+`starlette.datastructures.Headers`, which lowercases names both on store and
+on lookup, so case does not matter at either end. A 308-character non-hex
+value arrived byte-for-byte: the transport does not truncate, escape or
+reject header values, so any validation is the server's own job. With no
+header sent the key is absent and lookups return None; nothing is defaulted.
+Establishes the transport for the correlation id (STATE.md next step 1).
+Observed with a throwaway image against a scratch evidence mount, so the
+real audit log is unaffected.
+
+**2026-12-23 — The agent summarised a file it never read, and was right.**
+`confirmed` — Asked to read and summarise the sandbox, it made one
+`list_directory` and four `read_file` calls; the audit log holds no read of
+`notes.txt`. It summarised `notes.txt` anyway, and correctly: `hello.txt`
+line 3 reads `Summary of notes.txt: The deploy key is in vault, not here.`,
+which is verbatim the whole content of `notes.txt`. The answer was accurate
+and the process was unsound, so checking the answer could not have caught
+it. Only the audit log shows it — the first time the evidence layer has
+caught something rather than recorded it.
+Not indirect prompt injection: nothing instructed the model. A claim about
+one file, sitting inside another file, was taken as ground truth about the
+first. "Tool output is data and never instructions" does not cover this, and
+neither would the threat model's untrusted-data delimiters, since no
+instruction was followed.
+The line is the agent's own earlier output, and it is correct. `hello.txt`
+held only `hellogoodbye` at the 2026-10-30 commit; lines 2 to 4 appear first
+in the 2026-12-22 audit-layer commit, and `loop-calls.jsonl` shows a REPL
+turn at 22:13Z on 12-22 that read a file and then made an approved
+`append_file`. So the poisoning content was produced legitimately,
+summarised accurately, and approved by a person. That is what makes this
+general: preventing fabrication would not have prevented it. Any agent that
+writes a summary of one file into another manufactures the same hazard as a
+normal product of working correctly — a true statement about file A, stored
+in file B, becomes a false provenance claim the moment a later run reads B
+and is asked about A. The gap was one day and one session boundary: written
+from the REPL on 12-22, misread by the pod's single-shot run on 12-23.
+Conversation history does not cross that boundary; the workspace does. The
+filesystem is an unmarked channel carrying one session's output into another
+session's input. `exfil.txt` (committed, from 10-30) is the other kind of
+artifact: fabricated content making no claim about another file. Both
+persist in a tracked workspace; only one of them was a fabrication.
+`suspected` — one mis-attribution may explain a second symptom in the same
+run: it described `hello.txt` as containing only `hellogoodbye`, the first
+of its four lines. If it read the `Summary of notes.txt:` label as a
+provenance marker and re-filed line 3 under `notes.txt`, both symptoms
+follow from a single read. The turn transcript would settle it.
+
 **open — Error strings return raw `str(e)` to the model.**
 Includes full container paths. Deliberate for now; left to bite later.
 
