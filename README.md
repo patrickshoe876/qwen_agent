@@ -149,7 +149,7 @@ Container ports: serve 8080 (from `--port` arg / `EXPOSE`), mcp-fs 8000 (hardcod
 
 ## Build
 
-From the project root. `agent.py` and `server.py` are copied in at build time, so rebuild after editing either. The commands below build the tags named in `qwen-agent.yaml`. After editing either file, rebuild with a new tag and update it in `qwen-agent.yaml`, the image table at the top and the command below.
+From the project root. `agent.py` and `server.py` are copied in at build time, so rebuild after editing either. The commands below build the tags named in `qwen-agent.yaml`. After editing either file, rebuild with a new tag and update it in `qwen-agent.yaml`, the image table at the top, the build command below and the standalone run command.
 
 ```sh
 podman build -t localhost/llama-server:v0.7.0-cuda128 serve/
@@ -164,7 +164,7 @@ podman build -t localhost/mcp-fs:v7 mcp-fs/
 
 ## Run standalone
 
-Flags below map from `qwen-agent.yaml` (`runAsUser` → `--user`, `readOnlyRootFilesystem` → `--read-only`, `capabilities.drop: [ALL]` → `--cap-drop ALL`, `allowPrivilegeEscalation: false` → `--security-opt no-new-privileges`, GPU limit → `--device`). Published host ports match the agent's defaults. Each command reads its image from `qwen-agent.yaml`, so it runs the tag the pod runs.
+Flags below map from `qwen-agent.yaml` (`runAsUser` → `--user`, `readOnlyRootFilesystem` → `--read-only`, `capabilities.drop: [ALL]` → `--cap-drop ALL`, `allowPrivilegeEscalation: false` → `--security-opt no-new-privileges`, GPU limit → `--device`). Published host ports match the agent's defaults.
 
 ### serve
 
@@ -176,7 +176,7 @@ podman run --rm --name qwen-serve \
   --security-opt no-new-privileges \
   -v /home/valkyrie/models/Qwen2.5-Coder-14B-Instruct-Q5_K_M.gguf:/models/qwen.gguf:ro \
   -p 127.0.0.1:18080:8080 \
-  "$(grep -o 'localhost/llama-server:[^ ]*' /home/valkyrie/qwen-agent/qwen-agent.yaml)" \
+  localhost/llama-server:v0.7.0-cuda128 \
   --model /models/qwen.gguf --host 0.0.0.0 --port 8080 \
   --n-gpu-layers 99 --ctx-size 16384 --temp 0.1 --parallel 1
 ```
@@ -195,7 +195,7 @@ podman run --rm --name mcp-fs \
   -v /home/valkyrie/qwen-agent/evidence/mcp:/evidence:rw \
   -e ENABLED_TOOLS=list_directory,read_file,grep,find_files,write_file,edit_file,append_file \
   -p 127.0.0.1:18000:8000 \
-  "$(grep -o 'localhost/mcp-fs:[^ ]*' /home/valkyrie/qwen-agent/qwen-agent.yaml)"
+  localhost/mcp-fs:v7
 ```
 
 Drop the `ENABLED_TOOLS` line for the read-only default. To make the sandbox read-only instead, use `:ro` on the `/data` mount; the write tools, if registered, then fail with a read-only filesystem error. The sandbox and `evidence/mcp/` must both be writable by the uid podman maps to 10001 (rootless podman: `podman unshare chown` the directory). Without a writable `/evidence`, the server prints `FATAL` and exits.
@@ -213,7 +213,7 @@ podman run --rm --name agent-loop \
   --read-only \
   --cap-drop ALL \
   --security-opt no-new-privileges \
-  "$(grep -o 'localhost/qwen-agent:[^ ]*' /home/valkyrie/qwen-agent/qwen-agent.yaml)" \
+  localhost/qwen-agent:v8 \
   "Read every file in the current directory and summarize what they say."
 ```
 
@@ -223,11 +223,11 @@ REPL: omit the prompt argument and add `-it`. The terminal is also required for 
 
 Run with `podman kube play qwen-agent.yaml`. This section describes the manifest on `main`.
 
-Declares a `v1` Pod `qwen-agent`, `restartPolicy: Never`, with these containers (image tags are listed in the table at the top):
+Declares a `v1` Pod `qwen-agent`, `restartPolicy: Never`, with:
 
-- **qwen-serve**: image `localhost/llama-server`; args as in the standalone command above; `resources.limits: nvidia.com/gpu=all: 1`; `runAsUser: 10001`, `allowPrivilegeEscalation: false`, drop `ALL`; volume `model` at `/models/qwen.gguf` (ro).
-- **agent-loop**: image `localhost/qwen-agent`; arg `"Read every file in the current directory and summarize what they say."` (so it runs single-shot, not the REPL); env `LLAMA_API_URL=http://127.0.0.1:8080/v1/chat/completions`, `MCP_FS_URL=http://127.0.0.1:8000/mcp`, `LLAMA_HEALTH_URL=http://127.0.0.1:8080/health`; `runAsUser: 10001`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, drop `ALL`; volume `evidence-loop` at `/evidence` with `readOnly: false`; no `stdin` or `tty`.
-- **mcp-fs**: image `localhost/mcp-fs`; no args; env `ENABLED_TOOLS=list_directory,read_file,grep,find_files,write_file,edit_file,append_file` (all seven tools); `EVIDENCE_PATH` not set, so the default `/evidence/mcp-fs.jsonl` is used; same security context as agent-loop (including `readOnlyRootFilesystem: true`); volume `agent` at `/data` with `readOnly: false`, and volume `evidence-mcp` at `/evidence` with `readOnly: false`.
+- **qwen-serve**: image `localhost/llama-server:v0.7.0-cuda128`; args as in the standalone command above; `resources.limits: nvidia.com/gpu=all: 1`; `runAsUser: 10001`, `allowPrivilegeEscalation: false`, drop `ALL`; volume `model` at `/models/qwen.gguf` (ro).
+- **agent-loop**: image `localhost/qwen-agent` at the tag named in the manifest; arg `"Read every file in the current directory and summarize what they say."` (so it runs single-shot, not the REPL); env `LLAMA_API_URL=http://127.0.0.1:8080/v1/chat/completions`, `MCP_FS_URL=http://127.0.0.1:8000/mcp`, `LLAMA_HEALTH_URL=http://127.0.0.1:8080/health`; `runAsUser: 10001`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, drop `ALL`; volume `evidence-loop` at `/evidence` with `readOnly: false`; no `stdin` or `tty`.
+- **mcp-fs**: image `localhost/mcp-fs` at the tag named in the manifest; no args; env `ENABLED_TOOLS=list_directory,read_file,grep,find_files,write_file,edit_file,append_file` (all seven tools); `EVIDENCE_PATH` not set, so the default `/evidence/mcp-fs.jsonl` is used; same security context as agent-loop (including `readOnlyRootFilesystem: true`); volume `agent` at `/data` with `readOnly: false`, and volume `evidence-mcp` at `/evidence` with `readOnly: false`.
 - **Volumes**: `model` is a hostPath file `/home/valkyrie/models/Qwen2.5-Coder-14B-Instruct-Q5_K_M.gguf` (clean non-AWQ conversion); `agent` is a hostPath directory `/home/valkyrie/qwen-agent/sandbox`; `evidence-mcp` is a hostPath directory `/home/valkyrie/qwen-agent/evidence/mcp`, mounted only into mcp-fs; `evidence-loop` is a hostPath directory `/home/valkyrie/qwen-agent/evidence/loop`, mounted only into agent-loop. Both are under `evidence/` (ignored by git), and each container sees only its own directory at `/evidence`.
 
 The AWQ-derived file, `/home/valkyrie/models/qwen2.5-coder-14b-instruct-q5_k_m.gguf`, is still in the same directory. It is not used by the manifest; it is kept as a known-degraded control for comparison (see Findings).

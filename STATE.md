@@ -19,7 +19,7 @@ before editing — editing on two machines caused a split once.
 ## Architecture — three containers, one pod (qwen-agent.yaml)
 
 - serve/   llama.cpp llama-server, CUDA 12.8, sm_120. In-pod port 8080.
-           Image: localhost/llama-server, at the tag named in qwen-agent.yaml.
+           Image localhost/llama-server:v0.7.0-cuda128.
 - mcp-fs/  MCP filesystem server, mcp 2.x SDK, streamable HTTP. In-pod port 8000.
            Current image: localhost/mcp-fs, at the tag named in qwen-agent.yaml.
            Root-confined by _resolve (realpath + prefix check).
