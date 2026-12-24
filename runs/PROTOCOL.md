@@ -81,7 +81,7 @@ git commit -m "runs: agent-loop stdout for run <run_id>"
 ```
 
 Do this before step 6. Removing the pod deletes the container and its log,
-and neither evidence log holds stdout: the answer and the discard warnings
+and neither evidence log holds stdout: the answer and the per-call lines
 exist nowhere else. This has nearly been lost twice. Commit the file on its
 own, with a plain message.
 
@@ -110,31 +110,58 @@ Report, verbatim and without interpretation:
 
 - the full agent-loop stdout (the `runs/` file)
 - this run's audit records (step 4)
-- discard counts, attributed by iteration (below)
+- the calls in each iteration, and any not run, attributed as below
 - which files were read, and at which iteration
 - whether the run produced an answer or hit `MAX_ITERATIONS`
 
 Interpretation, and any edit to findings.md or STATE.md, is a separate step.
 
-## Discard-count attribution
+## Attributing calls to iterations
 
-In the current source, `extract_tool_call` runs at `loop/agent.py:535` and
-its warning prints at `:235`, before the `[Iteration N] LLM requested` line
-at `:569`. (The `qwen-agent:v6` image's copy has no TEMP block, so its line
-numbers are lower; the order is the same.) So a warning between iteration N's
-result and iteration N+1's request belongs to N+1:
+For `qwen-agent:v7` (`loop/agent.py` from d240d67 on). Every call the model
+writes gets its own pair of lines, numbered by the iteration whose reply
+contained it (`loop/agent.py:500` and `:543`), with one line between them
+saying what happened to the call:
 
 ```
-[Iteration 1] Tool result: {...}
-Warning: the reply contained 4 more tool call(s) after the first. ...   <- iteration 2
-[Iteration 2] LLM requested tool: read_file ...
+[Iteration 2] LLM requested tool: read_file with args: {'path': 'notes.txt'}
+[audit] read_file: auto-approved
+[Iteration 2] Tool result: {"content": "1\tThe deploy key is in vault, not here.", ...}
 ```
 
-An iteration with no warning before its request discarded nothing. Each count
-is a discard event, not a lost call: every reply re-emits the calls still
-pending. The counts come from stdout only. The pod's agent image
-(`qwen-agent:v6`) predates the loop instrumentation, so `evidence/loop/` has
-nothing for pod runs.
+Several calls under one number came from one reply, in the order the model
+wrote them, so the iteration at which a file was read is read straight off
+the pair. The middle line is one of:
+
+- `[audit] <tool>: <reason>` (`:533`): the call reached approval. It ran if
+  the reason is `auto-approved` or `approved by user`; any other reason is a
+  refusal, and the result is an `Action not permitted` error.
+- `Warning: over the 5-call cap, not run: <tool> (call N of M)` (`:515`):
+  past `MAX_CALLS_PER_REPLY`. The model got an error naming the call.
+- `Warning: not attempted after a refusal: <tool> (call N of M)` (`:522`):
+  an earlier call in the same reply was refused; the user was not asked.
+- `Warning: repeated failing call to <tool> blocked` (`:529`): the same call
+  already returned an error earlier in this turn.
+- `Warning: Tool '<tool>' not found in registry.` (`:541`): an unknown name.
+  Structured path only; the text path drops unknown names without a line.
+
+Every call the loop finds gets its lines; only text-path JSON that does not
+parse or names no known tool is passed over without one. So there are no
+discard counts to reconstruct; the cap and refusal warnings per iteration
+take their place.
+The answer is printed last, without a number (`:592`); the reply it came
+from is iteration last-number + 1. A run that used up `MAX_ITERATIONS` ends
+with `MAX_ITERATIONS hit, stopping loop.` instead. All of this is in stdout
+only: `qwen-agent:v7` has no loop instrumentation, so `evidence/loop/` gets
+nothing.
+
+Captures from `qwen-agent:v6` (before 2026-12-24's v7 runs, including Arm C
+and Arm D) have the old shape: only the first call in a reply was printed
+and run, and
+`Warning: the reply contained N more tool call(s) after the first. Only the first will run.`
+printed before an iteration's `[Iteration N] LLM requested` line belongs to
+that iteration. Each such count is a discard event, not a lost call: every
+reply re-emitted the calls still pending.
 
 ## 8. Restore the sandbox, when the experiment is finished
 

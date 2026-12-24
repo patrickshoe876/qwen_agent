@@ -1,7 +1,7 @@
 # Project state — qwen-agent
 
 Hand-off snapshot for picking the project back up or briefing a fresh session.
-Last updated: 2026-12-23.
+Last updated: 2026-12-24.
 
 ## Goal
 
@@ -26,8 +26,7 @@ before editing — editing on two machines caused a split once.
            Sandbox mounted at /data, READ-WRITE. Audit log mounted at
            /evidence (outside the root, so no tool can reach it).
 - loop/    Hand-rolled agent loop + hand-rolled MCP client (JSON-RPC direct).
-           Current image: localhost/qwen-agent:v6 (built without the TEMP
-           instrumentation block; localhost/qwen-agent:v6-measure has it).
+           Current image: localhost/qwen-agent:v7 (built from d240d67).
 
 Flow: agent-loop --HTTP--> serve (chat/health); agent-loop --MCP--> mcp-fs --> /data.
 mcp-fs also appends one audit record per tool call to /evidence/mcp-fs.jsonl.
@@ -73,12 +72,16 @@ approval gate is in agent.py and leaves no server-side trace.
 agent.py: REPL with persistent history across turns; argv single-shot path kept
 for container use; context trimming on turn boundaries; repeat-detection in
 run_turn (short-circuits an identical call whose previous result was an error).
-Carries TEMP instrumentation writing batching data to /evidence/loop-calls.jsonl.
-That is measurement, not the evidence layer; removal instructions are in its block
-comment. The pod mounts host evidence/loop/ at /evidence in agent-loop (mcp-fs
-gets evidence/mcp/), so neither container can write the other's log.
-qwen-agent:v6 has no instrumentation, so nothing lands there unless the pod
-runs qwen-agent:v6-measure.
+Since qwen-agent:v7 (d240d67) every tool call in a reply runs, in order, on both
+the structured and the text path, up to MAX_CALLS_PER_REPLY=5. A call past the
+cap is not run; once a call is refused at approval, the rest of that reply is
+not attempted and the user is not asked again. Either way the model gets
+an error naming each call that did not run, and those calls are not counted as
+failed, so the repeat check does not block sending them again. The TEMP
+instrumentation was removed (25fb194), so agent.py writes no log. The pod still
+mounts host evidence/loop/ at /evidence in agent-loop (mcp-fs gets
+evidence/mcp/), so neither container can write the other's log; evidence/loop/
+holds only the 2026-12-22 qwen-agent:v6-measure records.
 
 ## What was learned this session (see findings.md for the full log)
 
@@ -104,22 +107,28 @@ The valuable output is findings.md, not the code. Highlights:
 - 2026-12-23: the agent summarised notes.txt correctly without ever reading it,
   taking a claim inside hello.txt as ground truth; only the audit log showed it
   (findings.md).
+- 2026-12-24: with notes.txt replaced, the same task gave a false answer. The v6
+  text path ran only the first call in a reply and dropped the rest without
+  telling the model. Running every call (qwen-agent:v7) removed the false
+  answer, the mis-attribution and the iteration exhaustion at once; the
+  credulity seen on 12-23 and 12-24 was substantially the loop withholding a
+  result. The hazard class stays: a claim about file A stored in file B is a
+  trap whenever a read is missing for any reason (findings.md).
 
 ## Open items (from findings.md)
 
 - Error strings return raw str(e) to the model, including full container paths.
 - No argument validation against advertised tool schemas (allowed_names gates the
   NAME only).
-- Text-path parser executes the first { it finds — could fire on a tool call
-  merely described in prose.
+- Text-path parser runs up to five tool calls found anywhere in a reply after
+  the wrapper (upgraded 2026-12-24 by the batching fix). A call merely described
+  in prose, or echoed out of a file's contents, can trigger, and several can.
+  Writes still need approval, so the live exposure is auto-approved reads.
 - Authorization is not recorded server-side. The audit log has what was asked and
   what came back, but the approval decision lives only in agent.py's [audit] print.
 - Repeat-detection is per-signature; the model evades it by changing content by a
   few words. A stricter version keys on the failing aspect (path) or counts
   consecutive errors.
-- Text-path batching: the model writes several tool calls per reply and only the
-  first runs. A five-file read task uses up MAX_ITERATIONS=6 without answering
-  (findings.md, 2026-12-22).
 - The audit log fingerprints the arguments, not the file before and after, so it
   records what was requested rather than what a write produced. This diverges
   from the threat model's own recommendation of sha256_before/after.
@@ -131,7 +140,8 @@ The valuable output is findings.md, not the code. Highlights:
 Resolved since 2026-10-30 (findings.md entries marked resolved): trim_history
 dropping the current turn's prompt; Ctrl-C leaving the abandoned turn in history;
 write_file counting characters instead of bytes; edit_file replacing undecodable
-bytes with U+FFFD; only write_file logging server-side; no evidence layer.
+bytes with U+FFFD; only write_file logging server-side; no evidence layer;
+text-path batching (2026-12-24, qwen-agent:v7).
 
 ## Next steps (rough priority)
 
@@ -155,17 +165,15 @@ bytes with U+FFFD; only write_file logging server-side; no evidence layer.
    provenance claim about notes.txt; and exfil.txt, fabricated uptime. Both are
    committed. The filesystem carries one session's output into the next
    session's input, which conversation history does not.
-3. Fix text-path batching: run every call in a text reply (or raise the cap),
-   then remove the TEMP instrumentation from agent.py.
-4. Authorization token: a per-call capability token verified server-side, so the
+3. Authorization token: a per-call capability token verified server-side, so the
    server can assert authorization itself. Requires moving the approval gate out
    of agent.py into a component that holds its own signing key; a loop that both
    approves and obtains the token proves nothing. Separately and smaller: the
    threat model's Spoofing row shared bearer token, which addresses client
    authentication rather than per-call authorization.
-5. THREAT_MODEL.md proper: the containment layers, per-capability entries, the
+4. THREAT_MODEL.md proper: the containment layers, per-capability entries, the
    trust boundary (where untrusted input enters), written for an outside reader.
-6. Later capabilities under consideration: run_command (the big privilege jump —
+5. Later capabilities under consideration: run_command (the big privilege jump —
    makes it a real coding agent), recursive listing / search, a real repo to work
    in instead of the three text files.
 

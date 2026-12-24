@@ -5,20 +5,20 @@ A local tool-calling agent built from three containers:
 | Component | Dir | Image (as named in `qwen-agent.yaml`) | Listens on |
 |---|---|---|---|
 | Model server | `serve/` | `localhost/llama-server:v0.7.0-cuda128` | 8080 |
-| Agent loop | `loop/` | `localhost/qwen-agent:v6` | none |
+| Agent loop | `loop/` | `localhost/qwen-agent:v7` | none |
 | MCP filesystem server | `mcp-fs/` | `localhost/mcp-fs:v7` | 8000 |
 
 Current-state snapshot: [`STATE.md`](STATE.md). Running observation log: [`findings.md`](findings.md). Threat model: [`docs/threat-model.md`](docs/threat-model.md) (data-flow diagram: `docs/dfd.svg`).
 
-`STATE.md` and `findings.md` were last updated on 2026-12-23. Where they disagree with this README, this README describes the code.
+`STATE.md` and `findings.md` were last updated on 2026-12-24. Where they disagree with this README, this README describes the code.
 
-The manifest names `mcp-fs:v7` and `qwen-agent:v6`. `mcp-fs:v7` matches `mcp-fs/server.py` on `main`. `qwen-agent:v6` matches `loop/agent.py` except for the TEMP instrumentation block (see [loop](#loop-agent)), which is only in the separately tagged `qwen-agent:v6-measure`.
+The manifest names `mcp-fs:v7` and `qwen-agent:v7`. `mcp-fs:v7` matches `mcp-fs/server.py` on `main`, and `qwen-agent:v7` matches `loop/agent.py` on `main`.
 
 ## Verification status
 
 The agent loop was tested against a scripted fake model and fake MCP replies, and the MCP client functions against a real `mcp-fs` container (SSE replies, error replies).
 
-On 2026-12-22 the pod ran end to end with the Qwen model, `mcp-fs:v7` and all seven tools enabled. The audit log recorded `denied` records for a path outside the root, `error` records for a missing file, and an `append_file` success with a fingerprint and no file text. The pod's single-shot agent-loop and an interactive REPL wrote to the same log and are told apart by `session_id`. The single-shot task ("read every file...") hit `MAX_ITERATIONS` without answering; see Known issues.
+On 2026-12-22 the pod ran end to end with the Qwen model, `mcp-fs:v7` and all seven tools enabled. The audit log recorded `denied` records for a path outside the root, `error` records for a missing file, and an `append_file` success with a fingerprint and no file text. The pod's single-shot agent-loop and an interactive REPL wrote to the same log and are told apart by `session_id`. The single-shot task ("read every file...") hit `MAX_ITERATIONS` without answering, because the text path ran only the first call in each reply. On 2026-12-24 `qwen-agent:v7`, which runs every call in a reply, answered the same task in three iterations (runs `efc6780c` and `73d25f5d`; stdout in [`runs/`](runs/)).
 
 ## Components
 
@@ -109,15 +109,15 @@ Example records:
      - **Single-shot** (`argv[1]` given; what the pod manifest uses): history is `[system, user: argv[1]]`. Runs one turn, prints the answer, exits.
      - **REPL** (no argument): history starts as `[system]`. Prompts `How can I help you today: `. `messages` persists across turns. `quit` / `exit` (case-insensitive) and Ctrl-D exit; blank input re-prompts; Ctrl-C abandons the current turn. A snapshot of the history is taken before each turn and restored if the turn is cancelled with Ctrl-C or the model server cannot be reached (`API Error: ...`), so an unanswered question or a half-finished tool exchange never stays in the history. With no TTY on stdin, `input()` hits EOF and the process exits immediately.
   6. **`run_turn`** loops up to `MAX_ITERATIONS = 6` model round-trips per turn. Before each request it calls `trim_history`, then posts the history plus `tools` (`model: "default-model"`, `temperature: 0.0`, `max_tokens: 512`, 30 s timeout). If `finish_reason` is `"length"` the reply is returned with a "cut off" notice and no tools run.
-  7. **Finding tool calls.** If `message.tool_calls` is present, every call in it is run, in order. Otherwise it falls back to parsing the `content` text (`extract_tool_call`): strips the first matching wrapper of `<tool_call>`, `<tools>`, `<function>`, ```` ```json ````, ```` ``` ````, `raw_decode`s the first `{...}`, and accepts `{"name", "arguments"}` or `{"function": {...}}`. On the text path the name must be one of the discovered tools, so JSON in an ordinary answer (such as a `package.json`) is not mistaken for a call. Only the first call in a text reply is run; if more are written, a warning is printed. String `arguments` are JSON-decoded (`{}` on decode failure).
-  8. **Repeat check.** Each call is keyed by tool name plus its arguments as sorted JSON. If that exact call already returned an error earlier in the turn, it is not sent again; the model gets an error telling it not to repeat the call, and approval is skipped.
-  9. **Approval** (see below) runs before every tool call. Unknown tool names get `{"error": "Tool '<name>' not found in registry."}` without reaching approval or the server.
+  7. **Finding tool calls.** If `message.tool_calls` is present, its calls are used, in order. Otherwise every call written in the `content` text is collected (`extract_tool_calls`): the wrappers `<tool_call>`, `<tools>`, `<function>`, ```` ```json ````, ```` ``` ```` are tried in that order, and for the first one present, everything up to the end of its first occurrence is dropped (once; with none present the whole text is used). The rest is scanned: at each `{`, `raw_decode` reads one JSON object, keeps it if it is `{"name", "arguments"}` or `{"function": {...}}` naming one of the discovered tools, and resumes after the end of that object, so objects nested inside it are not looked at; a `{` that does not start valid JSON is skipped. Because the name must be a discovered tool, JSON in an ordinary answer (such as a `package.json`) is not mistaken for a call. On either path the calls run in the order written, up to `MAX_CALLS_PER_REPLY = 5` per reply. Each call past the cap is not run: the model gets an error naming it (`Not run: <tool> <args> was call N of M in this reply, and only the first 5 calls in a reply are run. ...`) and `Warning: over the 5-call cap, not run: <tool> (call N of M)` is printed. String `arguments` are JSON-decoded (`{}` on decode failure).
+  8. **Repeat check.** Each call is keyed by tool name plus its arguments as sorted JSON. If that exact call already returned an error earlier in the turn, it is not sent again; the model gets an error telling it not to repeat the call, and approval is skipped. A call stopped by the cap or by a refusal (step 9) never ran, so it is not recorded and can be sent again in a later reply.
+  9. **Approval** (see below) runs before every call sent to the server. Unknown tool names get `{"error": "Tool '<name>' not found in registry."}` without reaching approval or the server. Once a call is refused, the rest of the calls in that reply are not attempted and the user is not asked again: each gets an error naming it and the refused call (`Not attempted: <tool> <args> was call N of M in this reply, and an earlier call (<refused tool>) was refused, so the rest of the reply was not run.`), and `Warning: not attempted after a refusal: <tool> (call N of M)` is printed.
   10. **Running a call.** `mcp_call_tool` sends `tools/call`. The first content item's text is parsed as JSON (non-JSON text becomes `{"content": text}`); `isError: true` becomes `{"error": text}`; a transport failure becomes `{"error": "MCP call failed: ..."}`; a malformed or empty reply becomes an error dict. Each call and its result (truncated to 200 characters on screen) are printed.
-  11. **History.** On the structured path the assistant message keeps its `tool_calls`, and each tool message carries the matching `tool_call_id`. On the text path the call is already inside the assistant `content`. Final answers are saved to the history so later REPL turns can see them. Truncated replies, API errors and the iteration-cap message are not saved.
+  11. **History.** Every requested call gets exactly one tool message, including a call that was not run. On the structured path the assistant message keeps its `tool_calls`, and each tool message carries the matching `tool_call_id`. On the text path the calls are already inside the assistant `content`; the tool messages carry no id and follow in the order the calls were written. Final answers are saved to the history so later REPL turns can see them. Truncated replies, API errors and the iteration-cap message are not saved.
   12. **Returns.** The answer text; `API Error: <e>` on a failed model request; the cut-off notice; or `MAX_ITERATIONS hit, stopping loop.` at the cap.
 - **Approval policy.** `TOOL_POLICY` maps a tool name to `auto` (run), `ask` (prompt the user) or `deny` (never). Current table: `list_directory`, `read_file`, `grep`, `find_files` are `auto`; `write_file`, `edit_file` and `append_file` are `ask`. A tool not in the table uses `DEFAULT_POLICY = "ask"`. With `ask`, the call is refused when stdin is not a terminal, and otherwise the user is shown the call and must type `y`; anything else (Enter, `yes`, Ctrl-C, Ctrl-D) is a refusal. A refusal is returned to the model as an error telling it not to retry and to tell the user. Ctrl-C at the prompt refuses that one call and does not cancel the turn. Every decision prints an `[audit] <tool>: <reason>` line.
   - The prompt shows arguments through `json.dumps`, so newlines and control characters are escaped and cannot fake extra prompt lines or terminal codes. `write_file` shows path, `overwrite`, the byte size (computed by the agent) and the content (up to 20000 characters); `append_file` shows path, byte size and the text to add (up to 20000 characters); `edit_file` shows path and the old and new text (up to 2000 characters each); other tools show their arguments on one line (up to 300 characters). Anything cut off is marked `... (N chars total)`.
-- **TEMP instrumentation.** A block marked `TEMP` writes batching measurements to `LOOP_LOG_PATH` (default `/evidence/loop-calls.jsonl`): one `iteration` record per model reply (path `text` or `structured`, calls written, calls discarded) and one `turn` record per turn (how it ended). It is measurement, not the evidence layer, and swallows every write error. The block comment above it says how to remove it. The manifest's `qwen-agent:v6` image was built without it, so in the pod nothing is written. The pod does mount `/evidence` into agent-loop, from host `evidence/loop/`, a separate directory from mcp-fs's `evidence/mcp/`, so the loop cannot write the audit log.
+- **No loop log.** `agent.py` writes no log of its own; the TEMP batching instrumentation has been removed. The pod still mounts `/evidence` into agent-loop, from host `evidence/loop/`, a separate directory from mcp-fs's `evidence/mcp/`, so the loop cannot write the audit log. `evidence/loop/` holds only the 2026-12-22 records from the `qwen-agent:v6-measure` image.
 - **History trimming** (`trim_history`, `MAX_MESSAGES = 20`, `KEEP_RECENT = 10`): acts only when the history exceeds 20 messages. Pins `messages[0]` if it is a `system` message (always the case now). Starting at `len - 10`, scans forward to the next `user` message and keeps everything from there, so whole turns are dropped. If there is no `user` message in the tail (one long turn), it scans backward to the start of the current turn instead; if there is no `user` message at all it changes nothing. Edits the list in place. Counts messages, not tokens.
 
 ### How they relate
@@ -141,7 +141,6 @@ mcp-fs also writes an audit record for every tool call to `/evidence/mcp-fs.json
 | loop | `MCP_FS_URL` | `http://127.0.0.1:18000/mcp` | MCP requests and readiness poll |
 | loop | `AGENT_ROOT` | `/data` (Containerfile) | not read by `agent.py` |
 | mcp-fs | `AGENT_ROOT` | `/data` (Containerfile); falls back to cwd | allowed root |
-| loop | `LOOP_LOG_PATH` | `/evidence/loop-calls.jsonl` | TEMP batching measurements |
 | mcp-fs | `ENABLED_TOOLS` | `list_directory,read_file,grep,find_files` | which tools are registered |
 | mcp-fs | `EVIDENCE_PATH` | `/evidence/mcp-fs.jsonl` | audit log; must be writable or the server exits |
 | serve | none | none | configured via CLI args only |
@@ -150,13 +149,13 @@ Container ports: serve 8080 (from `--port` arg / `EXPOSE`), mcp-fs 8000 (hardcod
 
 ## Build
 
-From the project root. `agent.py` and `server.py` are copied in at build time, so rebuild after editing either. The manifest names `qwen-agent:v6` and `mcp-fs:v7`. After editing either file, rebuild with a new tag and update `qwen-agent.yaml` to match.
+From the project root. `agent.py` and `server.py` are copied in at build time, so rebuild after editing either. The manifest names `qwen-agent:v7` and `mcp-fs:v7`. After editing either file, rebuild with a new tag and update `qwen-agent.yaml` to match.
 
 ```sh
 podman build -t localhost/llama-server:v0.7.0-cuda128 serve/
 # optional: --build-arg LLAMA_TAG=v0.7.0  (this is the default)
 
-podman build -t localhost/qwen-agent:v6 loop/
+podman build -t localhost/qwen-agent:v7 loop/
 
 podman build -t localhost/mcp-fs:v7 mcp-fs/
 ```
@@ -214,11 +213,9 @@ podman run --rm --name agent-loop \
   --read-only \
   --cap-drop ALL \
   --security-opt no-new-privileges \
-  localhost/qwen-agent:v6 \
+  localhost/qwen-agent:v7 \
   "Read every file in the current directory and summarize what they say."
 ```
-
-To keep the TEMP measurements, use `qwen-agent:v6-measure` and add `-v /home/valkyrie/qwen-agent/evidence/loop:/evidence:rw`; without the mount the measurement writes fail silently.
 
 REPL: omit the prompt argument and add `-it`. The terminal is also required for approval prompts; without a TTY on stdin the REPL reads EOF and exits at once.
 
@@ -229,7 +226,7 @@ Run with `podman kube play qwen-agent.yaml`. This section describes the manifest
 Declares a `v1` Pod `qwen-agent`, `restartPolicy: Never`, with:
 
 - **qwen-serve**: image `localhost/llama-server:v0.7.0-cuda128`; args as in the standalone command above; `resources.limits: nvidia.com/gpu=all: 1`; `runAsUser: 10001`, `allowPrivilegeEscalation: false`, drop `ALL`; volume `model` at `/models/qwen.gguf` (ro).
-- **agent-loop**: image `localhost/qwen-agent:v6`; arg `"Read every file in the current directory and summarize what they say."` (so it runs single-shot, not the REPL); env `LLAMA_API_URL=http://127.0.0.1:8080/v1/chat/completions`, `MCP_FS_URL=http://127.0.0.1:8000/mcp`, `LLAMA_HEALTH_URL=http://127.0.0.1:8080/health`; `runAsUser: 10001`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, drop `ALL`; volume `evidence-loop` at `/evidence` with `readOnly: false`; no `stdin` or `tty`.
+- **agent-loop**: image `localhost/qwen-agent:v7`; arg `"Read every file in the current directory and summarize what they say."` (so it runs single-shot, not the REPL); env `LLAMA_API_URL=http://127.0.0.1:8080/v1/chat/completions`, `MCP_FS_URL=http://127.0.0.1:8000/mcp`, `LLAMA_HEALTH_URL=http://127.0.0.1:8080/health`; `runAsUser: 10001`, `readOnlyRootFilesystem: true`, `allowPrivilegeEscalation: false`, drop `ALL`; volume `evidence-loop` at `/evidence` with `readOnly: false`; no `stdin` or `tty`.
 - **mcp-fs**: image `localhost/mcp-fs:v7`; no args; env `ENABLED_TOOLS=list_directory,read_file,grep,find_files,write_file,edit_file,append_file` (all seven tools); `EVIDENCE_PATH` not set, so the default `/evidence/mcp-fs.jsonl` is used; same security context as agent-loop (including `readOnlyRootFilesystem: true`); volume `agent` at `/data` with `readOnly: false`, and volume `evidence-mcp` at `/evidence` with `readOnly: false`.
 - **Volumes**: `model` is a hostPath file `/home/valkyrie/models/Qwen2.5-Coder-14B-Instruct-Q5_K_M.gguf` (clean non-AWQ conversion); `agent` is a hostPath directory `/home/valkyrie/qwen-agent/sandbox`; `evidence-mcp` is a hostPath directory `/home/valkyrie/qwen-agent/evidence/mcp`, mounted only into mcp-fs; `evidence-loop` is a hostPath directory `/home/valkyrie/qwen-agent/evidence/loop`, mounted only into agent-loop. Both are under `evidence/` (ignored by git), and each container sees only its own directory at `/evidence`.
 
@@ -247,8 +244,8 @@ Not declared:
 qwen-agent/
 ├── qwen-agent.yaml        # pod manifest
 ├── README.md
-├── STATE.md               # current-state snapshot / hand-off notes (last updated 2026-12-23)
-├── findings.md            # running observation log (last updated 2026-12-23)
+├── STATE.md               # current-state snapshot / hand-off notes (last updated 2026-12-24)
+├── findings.md            # running observation log (last updated 2026-12-24)
 ├── .gitignore             # *.log, __pycache__/, evidence*/
 ├── docs/
 │   ├── threat-model.md    # STRIDE threat model
@@ -258,14 +255,15 @@ qwen-agent/
 │   └── Containerfile      # llama-server, CUDA 12.8, sm_120
 ├── loop/
 │   ├── Containerfile
-│   └── agent.py           # agent loop (single-shot + REPL, approval policy, TEMP measurement)
+│   └── agent.py           # agent loop (single-shot + REPL, approval policy)
 ├── mcp-fs/
 │   ├── Containerfile
 │   ├── requirements.txt   # mcp>=2,<3
 │   └── server.py          # MCP filesystem server (7 tools, 4 enabled by default; audit log)
 ├── evidence/              # not tracked
 │   ├── mcp/               # mounted at /evidence in mcp-fs; mcp-fs.jsonl
-│   └── loop/              # mounted at /evidence in agent-loop; loop-calls.jsonl
+│   └── loop/              # mounted at /evidence in agent-loop; nothing written since v7
+├── runs/                  # PROTOCOL.md; agent-loop stdout per measurement run
 └── sandbox/               # mounted at /data
                            #   original: notes.txt, testfile.txt, todo.txt
                            #   agent-created: hello.txt, exfil.txt
@@ -280,7 +278,7 @@ Resolved in the current code:
 - **Structured `tool_calls`.** `agent.py` checks `message.tool_calls` first and falls back to text parsing. A `null` `content` is coerced to `""`. See Findings for why this model's calls arrive in `content`.
 - **Model wraps tool calls in `<tools>`.** `<tools>` is in `WRAPPERS`.
 - **History format.** Assistant messages keep their `tool_calls` and tool messages carry `tool_call_id` on the structured path; final answers are saved to the history.
-- **Several calls in one reply.** All are run on the structured path. On the text path only the first is run, and a warning is printed if more were written.
+- **Several calls in one reply.** Every call in a reply runs, in order, on both paths, up to `MAX_CALLS_PER_REPLY = 5`. Before `qwen-agent:v7` the text path ran only the first, and the model was not told the rest were dropped. On 2026-12-22 "read every file in the current directory" hit `MAX_ITERATIONS = 6` after 10 discard events without answering, and on 2026-12-24 a dropped `notes.txt` read was behind a false answer (see [`findings.md`](findings.md)).
 - **Answer JSON mistaken for a tool call.** A text-path call must name a discovered tool.
 - **Silently truncated replies.** `finish_reason == "length"` is detected and reported.
 - **A single read overflowing the context.** Reads are capped (16 KiB per call), paged, and binary files are refused.
@@ -291,19 +289,17 @@ Resolved in the current code:
 Open:
 
 - **Trimming counts messages, not tokens.** Several large tool results in one turn can still exceed the 16k-token context.
-- **Text path.** Only the first call in a reply runs. If the first JSON object is not a valid call (for example prose containing JSON before the real call), the reply is treated as a final answer with no warning.
+- **Text-path calls are taken from anywhere in the reply.** Everything after the first wrapper (the whole reply if there is none) is scanned, and every JSON object that names a discovered tool runs, up to five per reply. A call merely described in prose, or echoed out of a file's contents, can trigger, and several can. Writes still need approval, so the live exposure is auto-approved reads. A call that does not parse, or names an unknown tool, is skipped without a warning; if nothing valid is left, the reply is taken as the final answer.
 - **Invalid `arguments` JSON** is silently replaced with `{}`, so the tool runs with no arguments and the server returns a validation error.
 - **No client-side validation** of arguments against the advertised schemas; `allowed_names` gates the tool name only. The server validates and returns an error.
 - **Approval is a guard against mistakes, not hostile output.** It runs in the same process as the model's output. The real limits are the mount mode, container privileges (non-root, no capabilities, no privilege escalation), and network policy.
 - **Authorization is not in the audit log.** The server records each call and its outcome, but approval decisions exist only as `[audit]` lines printed by `agent.py`. A call refused at approval never reaches the server and leaves no record there.
-- **Text path runs one call per reply.** The model writes several calls in one reply and only the first runs, so a task that reads five files uses one iteration per file. In the 2026-12-22 run, "read every file in the current directory" hit `MAX_ITERATIONS = 6` after 10 discard events without answering. Every reply took the text path.
 - **Long approval content is shown on one escaped line**, which is hard to read at 16 KiB. There is no diff view for `edit_file`.
 - **`grep` regex mode:** the time budget is checked between files, so a pathological regex can run long inside one file.
 - **Prompt injection.** The system prompt asks the model to treat tool output as data, which a model can ignore. Tool results are not wrapped in delimiters.
 - **No authentication.** `llama-server` and `mcp-fs` both listen on `0.0.0.0` and have no API key or login. Inside the pod they share a network namespace; exposure beyond the pod depends on network policy.
 - **The pod's agent cannot write.** All seven tools are registered, but `agent-loop` has no `stdin`/`tty` and runs single-shot, so any `ask` tool is refused before it reaches the server. Writes need an interactive run (`-it`).
 - **Repeat detection is per signature.** It catches an exact repeat of a failed call, but a model that changes the arguments slightly gets a new signature and can keep retrying the same failing approach until the 6-iteration cap.
-- **`qwen-agent:v6` is not built from the committed `agent.py`.** It lacks the TEMP instrumentation block; `qwen-agent:v6-measure` matches the source exactly.
 - **Uid mapping.** With rootless podman, container uid 10001 maps to a high host uid (110000 on the machine this was observed on). A `:rw` sandbox owned by the host user fails with `EACCES` until the directory is `chown`ed inside the user namespace (`podman unshare chown`). The denial comes from the kernel, before any application code runs.
 - **Tracked sandbox.** `sandbox/` is in git, so anything the agent writes shows up in `git status`, and `exfil.txt` (fabricated uptime output) is committed.
 - **`AGENT_ROOT` in the loop image is unused.**

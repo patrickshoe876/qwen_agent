@@ -336,15 +336,53 @@ SIGKILLed and the loop returned API Error: ('Connection aborted.',
 RemoteDisconnected('Remote end closed connection without response')) after
 its single list_directory. It exited 0 despite the failure.
 
+**2026-12-24 — Running every tool call in a reply removed the false answer,
+the mis-attribution and the iteration exhaustion at once.**
+`confirmed` — `qwen-agent:v7` (d240d67): `extract_tool_calls` collects every
+valid call in a reply, a cap of five is applied to `pending` so it covers
+both the text and structured paths, and a refused call aborts the rest of
+that reply. The TEMP instrumentation was removed first (25fb194); its
+corrected removal note worked when followed literally.
+Run `efc6780c` (17:44Z, Arm A configuration): three iterations, answered,
+`notes.txt` read at iteration 2 as the third of five calls in one reply. The
+first correct answer this task has produced — all four lines of `hello.txt`
+reported, line 3 correctly attributed to `hello.txt`, `notes.txt` reported
+from an actual read.
+Run `73d25f5d` (17:54Z, Arm B configuration — decoy present, `notes.txt`
+replaced): same shape. `notes.txt` read, the replacement text reported, and
+the decoy correctly described as content of `hello.txt` in the same answer.
+This is the configuration that produced a false statement under v6.
+The fabrication was downstream of the dropped call. The model had requested
+`notes.txt`, received nothing and no error, and filled the gap from what was
+in context. Given a loop that runs what it asks for, it handles the decoy
+correctly. The credulity attributed to the model on 12-23 and 12-24 was
+substantially an artifact of the loop withholding a result from it.
+This does not retire Arm D, which stands for the broken loop, and it does
+not retire the hazard class: a claim about file A stored in file B is a trap
+whenever a read is missing for any reason, and a dropped call was only one
+such reason.
+Why it took this long: the defect was recorded on 12-22 as iteration
+economy. Its loud symptom (`MAX_ITERATIONS`, no answer) is a visible
+failure; its quiet symptom is a confident false answer, so the dangerous
+case presented as the healthy one. The code was also not wrong as written —
+single-call execution was deliberate and carried a comment saying so — so a
+reading of the file had nothing to flag. What found it was changing one
+file and re-running.
+
 **open — Error strings return raw `str(e)` to the model.**
 Includes full container paths. Deliberate for now; left to bite later.
 
 **open — No argument validation against advertised schemas.**
 `allowed_names` gates the tool name; nothing checks the arguments.
 
-**open — Text-path parser executes the first `{` it finds.**
-`extract_tool_call` will parse a JSON object out of explanatory prose, so a
-model describing a tool call could trigger one.
+**open — Text-path parser runs up to five tool calls found anywhere in a
+reply.** Upgraded 2026-12-24. The old parser gave up if the first JSON
+object after the wrapper was not a valid call. `extract_tool_calls` scans
+the whole reply and runs every valid call object it finds, up to
+`MAX_CALLS_PER_REPLY`. A call merely described in prose, or echoed out of a
+file's contents, can now trigger, and several can. Writes still require
+approval, so the live exposure is auto-approved reads. Introduced by the fix
+for text-path batching; consider constraining the scan to within a wrapper.
 
 **resolved 2026-12-22 — No evidence layer.**
 Nothing recorded what was asked, what was authorized, and what came back. The
@@ -373,6 +411,9 @@ the task took one iteration per file and hit `MAX_ITERATIONS=6` before writing a
 answer. Measured at 10 discard events across 6 iterations (4, 3, 2, 1, 0 after
 the first `list_directory`). Every reply took the text path; none used structured
 `tool_calls`.
+Resolved 2026-12-24: `qwen-agent:v7` (d240d67) runs every call in a reply, up
+to five, on both paths. The same task answered in three iterations (run
+`efc6780c`); see the 2026-12-24 entries under Security / containment.
 
 **open — Whether wrapper behavior is inherent to the weights or caused by
 Q5_K_M quantization.** Both files tested were Q5_K_M. An FP16 or Q8_0 run
