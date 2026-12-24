@@ -19,14 +19,14 @@ before editing — editing on two machines caused a split once.
 ## Architecture — three containers, one pod (qwen-agent.yaml)
 
 - serve/   llama.cpp llama-server, CUDA 12.8, sm_120. In-pod port 8080.
-           Image localhost/llama-server:v0.7.0-cuda128.
+           Image: localhost/llama-server, at the tag named in qwen-agent.yaml.
 - mcp-fs/  MCP filesystem server, mcp 2.x SDK, streamable HTTP. In-pod port 8000.
-           Current image: localhost/mcp-fs:v7.
+           Current image: localhost/mcp-fs, at the tag named in qwen-agent.yaml.
            Root-confined by _resolve (realpath + prefix check).
            Sandbox mounted at /data, READ-WRITE. Audit log mounted at
            /evidence (outside the root, so no tool can reach it).
 - loop/    Hand-rolled agent loop + hand-rolled MCP client (JSON-RPC direct).
-           Current image: localhost/qwen-agent:v7 (built from d240d67).
+           Current image: localhost/qwen-agent, at the tag named in qwen-agent.yaml.
 
 Flow: agent-loop --HTTP--> serve (chat/health); agent-loop --MCP--> mcp-fs --> /data.
 mcp-fs also appends one audit record per tool call to /evidence/mcp-fs.jsonl.

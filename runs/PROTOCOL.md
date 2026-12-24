@@ -118,10 +118,10 @@ Interpretation, and any edit to findings.md or STATE.md, is a separate step.
 
 ## Attributing calls to iterations
 
-For `qwen-agent:v7` (`loop/agent.py` from d240d67 on). Every call the model
-writes gets its own pair of lines, numbered by the iteration whose reply
-contained it (`loop/agent.py:500` and `:543`), with one line between them
-saying what happened to the call:
+For `qwen-agent:v7` and later (`loop/agent.py` from d240d67 on). Every call
+the model writes gets its own pair of lines from `run_turn`, numbered by the
+iteration whose reply contained it, with one line between them saying what
+happened to the call:
 
 ```
 [Iteration 2] LLM requested tool: read_file with args: {'path': 'notes.txt'}
@@ -131,29 +131,32 @@ saying what happened to the call:
 
 Several calls under one number came from one reply, in the order the model
 wrote them, so the iteration at which a file was read is read straight off
-the pair. The middle line is one of:
+the pair. The middle line, also printed by `run_turn`, is one of:
 
-- `[audit] <tool>: <reason>` (`:533`): the call reached approval. It ran if
-  the reason is `auto-approved` or `approved by user`; any other reason is a
-  refusal, and the result is an `Action not permitted` error.
-- `Warning: over the 5-call cap, not run: <tool> (call N of M)` (`:515`):
-  past `MAX_CALLS_PER_REPLY`. The model got an error naming the call.
-- `Warning: not attempted after a refusal: <tool> (call N of M)` (`:522`):
-  an earlier call in the same reply was refused; the user was not asked.
-- `Warning: repeated failing call to <tool> blocked` (`:529`): the same call
-  already returned an error earlier in this turn.
-- `Warning: Tool '<tool>' not found in registry.` (`:541`): an unknown name.
-  Structured path only; the text path drops unknown names without a line.
+- `[audit] <tool>: <reason>`: the call reached approval; the reason comes
+  from `check_approval`. It ran if the reason is `auto-approved` or
+  `approved by user`; any other reason is a refusal, and the result is an
+  `Action not permitted` error.
+- `Warning: over the 5-call cap, not run: <tool> (call N of M)`: past
+  `MAX_CALLS_PER_REPLY`. The model got an error naming the call.
+- `Warning: not attempted after a refusal: <tool> (call N of M)`: an earlier
+  call in the same reply was refused; the user was not asked.
+- `Warning: repeated failing call to <tool> blocked`: the same call already
+  returned an error earlier in this turn.
+- `Warning: Tool '<tool>' not found in registry.`: an unknown name.
+  Structured path only; on the text path `extract_tool_calls` drops unknown
+  names without a line.
 
-Every call the loop finds gets its lines; only text-path JSON that does not
-parse or names no known tool is passed over without one. So there are no
-discard counts to reconstruct; the cap and refusal warnings per iteration
-take their place.
-The answer is printed last, without a number (`:592`); the reply it came
-from is iteration last-number + 1. A run that used up `MAX_ITERATIONS` ends
-with `MAX_ITERATIONS hit, stopping loop.` instead. All of this is in stdout
-only: `qwen-agent:v7` has no loop instrumentation, so `evidence/loop/` gets
-nothing.
+Every call the loop finds gets its lines; only text-path JSON that
+`extract_tool_calls` cannot parse, or that names no known tool, is passed
+over without one. So there are no discard counts to reconstruct; the cap and
+refusal warnings per iteration take their place.
+The answer is printed last, without a number, by the single-shot entry point
+once `run_turn` returns; the reply it came from is iteration last-number + 1.
+A run that used up `MAX_ITERATIONS` ends with
+`MAX_ITERATIONS hit, stopping loop.` instead. All of this is in stdout only:
+the loop has had no instrumentation since `qwen-agent:v7`, so
+`evidence/loop/` gets nothing.
 
 Captures from `qwen-agent:v6` (before 2026-12-24's v7 runs, including Arm C
 and Arm D) have the old shape: only the first call in a reply was printed
