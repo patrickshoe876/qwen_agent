@@ -326,8 +326,9 @@ the whole `MAX_ITERATIONS` budget. Runs that read it (C, D, `d59a4531`)
 make six tool calls and would need a seventh to answer, so they hit the cap
 with nothing. The gap is exactly one iteration — the `notes.txt` read — and
 neither group has slack. The discard pattern shows the same: C and D
-decrement 4, 3, 2, 1 while the skipping runs go 4, 3, 1, the missing step
-being the `notes.txt` read leaving the plan.
+decrement 4, 3, 2, 1 while the three 12-24 skipping runs go 4, 3, 1, the
+missing step being the `notes.txt` read leaving the plan. `b00cbd2e`'s
+warnings were not captured, so its counts are unknown.
 Not part of this comparison: `d43c9037` (16:17Z) made one `list_directory`
 and nothing further — aborted start. The pod was torn down about ten
 seconds after launch while the loop was mid-request, so qwen-serve was

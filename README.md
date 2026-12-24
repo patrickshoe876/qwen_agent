@@ -296,7 +296,7 @@ Open:
 - **No client-side validation** of arguments against the advertised schemas; `allowed_names` gates the tool name only. The server validates and returns an error.
 - **Approval is a guard against mistakes, not hostile output.** It runs in the same process as the model's output. The real limits are the mount mode, container privileges (non-root, no capabilities, no privilege escalation), and network policy.
 - **Authorization is not in the audit log.** The server records each call and its outcome, but approval decisions exist only as `[audit]` lines printed by `agent.py`. A call refused at approval never reaches the server and leaves no record there.
-- **Text path runs one call per reply.** The model writes several calls in one reply and only the first runs, so a task that reads five files uses one iteration per file. In the 2026-12-22 run, "read every file in the current directory" hit `MAX_ITERATIONS = 6` after 10 discarded calls without answering. Every reply took the text path.
+- **Text path runs one call per reply.** The model writes several calls in one reply and only the first runs, so a task that reads five files uses one iteration per file. In the 2026-12-22 run, "read every file in the current directory" hit `MAX_ITERATIONS = 6` after 10 discard events without answering. Every reply took the text path.
 - **Long approval content is shown on one escaped line**, which is hard to read at 16 KiB. There is no diff view for `edit_file`.
 - **`grep` regex mode:** the time budget is checked between files, so a pathological regex can run long inside one file.
 - **Prompt injection.** The system prompt asks the model to treat tool output as data, which a model can ignore. Tool results are not wrapped in delimiters.
