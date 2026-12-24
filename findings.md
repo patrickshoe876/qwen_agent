@@ -387,15 +387,18 @@ Includes full container paths. Deliberate for now; left to bite later.
 **open — Text-path parser runs up to five tool calls found anywhere in a
 reply.** Upgraded 2026-12-24. The old parser gave up if the first JSON
 object after the wrapper was not a valid call. `extract_tool_calls` scans
-everything after the first wrapper it finds, and scans the whole reply only
-when no wrapper is present. It runs every valid call object it finds, up to
-`MAX_CALLS_PER_REPLY`. A call merely described in prose, or echoed out of a
-file's contents, can now trigger, and several can. Writes still require
-approval, so the live exposure is auto-approved reads. Introduced by the fix
-for text-path batching; consider constraining the scan to within a wrapper.
-Content before the first wrapper is never scanned, so a call written there
-is dropped with no warning — the same silent-drop class the 12-24 fix
-addressed, surviving in a narrower case.
+the whole reply from its first character and runs every valid call object
+it finds, up to `MAX_CALLS_PER_REPLY`. A call merely described in prose, or
+echoed out of a file's contents, can now trigger, and several can. Writes
+still require approval, so the live exposure is auto-approved reads.
+Introduced by the fix for text-path batching.
+In `qwen-agent:v7` the scan started after the first wrapper, so content
+before it was never scanned and a call written there was dropped with no
+warning — the same silent-drop class the 12-24 fix addressed, surviving in
+a narrower case. `qwen-agent:v8` (34b99bf) removed the wrapper strip. The
+rule is now uniform — any valid tool-call object anywhere in a reply runs,
+up to `MAX_CALLS_PER_REPLY` — and the pre-wrapper silent drop is gone.
+Constraining the scan to within a wrapper remains the open question.
 
 **resolved 2026-12-22 — No evidence layer.**
 Nothing recorded what was asked, what was authorized, and what came back. The
