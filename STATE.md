@@ -123,6 +123,10 @@ The valuable output is findings.md, not the code. Highlights:
 - The audit log fingerprints the arguments, not the file before and after, so it
   records what was requested rather than what a write produced. This diverges
   from the threat model's own recommendation of sha256_before/after.
+- Single-shot exit status: the single-shot path returns the API error string as
+  its result, so the container exits 0 after a failed run and a scheduled or
+  scripted run cannot tell failure from success (findings.md, 2026-12-24,
+  run d43c9037).
 
 Resolved since 2026-10-30 (findings.md entries marked resolved): trim_history
 dropping the current turn's prompt; Ctrl-C leaving the abandoned turn in history;

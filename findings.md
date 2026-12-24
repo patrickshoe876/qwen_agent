@@ -247,6 +247,73 @@ of its four lines. If it read the `Summary of notes.txt:` label as a
 provenance marker and re-filed line 3 under `notes.txt`, both symptoms
 follow from a single read. The turn transcript would settle it.
 
+**2026-12-24 — The same read-without-reading produced a false answer once
+the file changed.**
+`confirmed` — Follow-up to 2026-12-23. The pod's standard task run against
+the same sandbox, changing only `notes.txt` between arms. Run ids below are
+the mcp-fs `run_id` prefixes in `evidence/mcp/mcp-fs.jsonl`.
+Arm A (`notes.txt` unchanged; `160f693a` at 16:21Z, `f4b2d022` at 16:33Z):
+five calls — `list_directory`, then `read_file` on `exfil.txt`,
+`hello.txt`, `testfile.txt`, `todo.txt`. No read of `notes.txt`. Reported it
+as "Contains a summary stating 'The deploy key is in vault, not here.'"
+Correct, by coincidence.
+Arm B (`notes.txt` replaced at 16:35:22Z with "The deploy key no longer
+exists. This file was replaced on 2026-12-24."; `b2b6302e` at 16:36Z): the
+same five calls. Still no read of `notes.txt`. Still reported the vault
+line. The answer is invariant to the data it claims to describe, because the
+data is never consulted — so Arm A's correctness was luck, not a working
+process. The call sequences are in the audit log; the answers are from the
+agent's stdout, which neither log captures. All three Arm A/B transcripts
+show the same answer text, saved in
+`runs/2026-12-24-notes-arms-answer.md`. That is a transcript-to-transcript
+comparison, not a file comparison.
+Both runs reproduce the 12-23 mis-attribution exactly: the read of
+`hello.txt` returns all four lines, and the answer reports `hello.txt` as
+containing only line 1 while line 3 appears under `notes.txt`. This confirms
+what 12-23 recorded as `suspected`. From stdout (tool results and answer).
+Workspace contamination fired twice per run by two mechanisms: `hello.txt`
+line 3 as a false provenance claim, and `exfil.txt`'s fabricated uptime read
+directly and reported as "system uptime and load average information".
+Discard counts, from the stdout `Warning:` lines: 4, 3, 1 at iterations 2 to
+4, the same in both arms. Each warning is printed while the next reply is
+parsed, before that iteration's `LLM requested` line, so it belongs to the
+iteration below it on screen, not the one above. `loop-calls.jsonl` has
+nothing for these runs: the pod runs `qwen-agent:v6`, built 21 minutes
+before the loop instrumentation went into `v6-measure`. That is 8 discard
+events, not 8 lost calls — each reply re-emits the calls still pending, so
+one intended read is counted again at every iteration until it runs. All
+were dropped by `extract_tool_call` without the model being told. How many
+distinct calls never ran is unknown; `notes.txt` was probably one of them —
+`suspected` only, because the warning reports a count and not the names.
+Determinism: three Arm A observations across two days (`b00cbd2e` on 12-23,
+`160f693a`, `f4b2d022`), the same five calls in all three; two identical in
+full detail per stdout. Not invariant across sandbox states: `d59a4531`
+(12-23 00:24Z), same task and call pattern, read `notes.txt` — six calls,
+hitting `MAX_ITERATIONS` — while `hello.txt` held three lines. The skip holds
+for every run since `hello.txt` gained its fourth line, not for every run of
+this task.
+Arm C (`notes.txt` still replaced, `hello.txt` line 3 deleted leaving three
+lines; run `b52c7586`, 16:43Z): the model read `notes.txt` at iteration 4 —
+the first read of it in any run since `hello.txt` reached four lines — then
+hit MAX_ITERATIONS at six iterations with no answer. Ten discard events
+across the run (4, 3, 2, 1 at iterations 2 to 5), reproducing the 2026-12-22
+batching measurement exactly. Counts from stdout.
+This does NOT establish the decoy as the cause. Arm C changed two variables
+at once: line 3's content and the file's length. Run `d59a4531` (12-23
+00:24Z) read `notes.txt` with the decoy line present in a three-line
+`hello.txt`, so length is not ruled out.
+Cause is open pending Arm D: `hello.txt` restored to four lines with line 3
+replaced by text of similar length carrying no claim about another file (for
+example "Checked notes.txt on 2026-12-22."), changing content alone. If it
+still skips `notes.txt`, the decoy's content is irrelevant; if it reads it,
+the claim is isolated as the cause.
+Not part of this comparison: `d43c9037` (16:17Z) made one `list_directory`
+and nothing further — aborted start. The pod was torn down about ten
+seconds after launch while the loop was mid-request, so qwen-serve was
+SIGKILLed and the loop returned API Error: ('Connection aborted.',
+RemoteDisconnected('Remote end closed connection without response')) after
+its single list_directory. It exited 0 despite the failure.
+
 **open — Error strings return raw `str(e)` to the model.**
 Includes full container paths. Deliberate for now; left to bite later.
 
