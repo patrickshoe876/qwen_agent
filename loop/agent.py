@@ -158,7 +158,7 @@ def mcp_call_tool(sid, name, args):
 WRAPPERS = ["<tool_call>", "<tools>", "<function>", "```json", "```"]
 
 #Decide whether one parsed JSON value is a tool call for a real tool. Returns the call (a dict with "name" and
-#"arguments") or None. Shared by extract_tool_call and count_tool_calls so both use the same rules.
+#"arguments") or None. extract_tool_calls puts every JSON object it finds in a reply through this check.
 def _as_tool_call(data, allowed_names):
     if not isinstance(data, dict):
         return None
@@ -174,63 +174,42 @@ def _as_tool_call(data, allowed_names):
         return None
     return candidate
 
-#Count the tool calls in `text`. Used only to warn the user: extract_tool_call returns just the first call, so this
-#looks at the rest of the reply to see if more were written. It repeats the parse step: find a "{", read one JSON
-#object, then carry on from where that object ended.
-def count_tool_calls(text, allowed_names):
-    decoder = json.JSONDecoder()
-    count = 0
-    pos = 0
-    while True:
-        start = text.find("{", pos)
-        if start == -1:
-            return count
-        try:
-            data, end = decoder.raw_decode(text[start:])
-        except json.JSONDecodeError:
-            pos = start + 1        #not JSON here (e.g. a brace in prose); move one character on and keep looking
-            continue
-        if _as_tool_call(data, allowed_names):
-            count += 1
-        pos = start + end          #skip past the whole object so anything nested inside it is not counted
-
-def extract_tool_call(content: str, allowed_names: set[str]) -> dict | None:
-    """Find and parse a tool call from text, tolerating various wrappers."""
+#Find every tool call written as plain text in a reply, in the order the model wrote them. Strip the wrapper once,
+#then scan the rest: find a "{", read one JSON object, keep it if it is a call to a real tool, then carry on from
+#where that object ended. Returns a list of calls (each a dict with "name" and "arguments"); empty means none.
+def extract_tool_calls(content: str, allowed_names: set[str]) -> list[dict]:
+    """Find and parse every tool call in text, tolerating various wrappers."""
     if not content:
-        return None
+        return []
 
-    # Strip any known wrapper prefix, then find the first '{'
+    # Strip any known wrapper prefix once; the scan below finds every call after it.
     text = content
     for w in WRAPPERS:
         if w in text:
             text = text.split(w, 1)[1]
             break
-    #find where the json starts, stop if there isn't any.
-    start = text.find("{")
-    if start == -1:
-        return None
 
-    try:
-        data, end = json.JSONDecoder().raw_decode(text[start:])    #end = where the first JSON object stopped
-    except json.JSONDecodeError:
-        return None
-
-    candidate = _as_tool_call(data, allowed_names)
-    if candidate is None:
-        return None
-
-    #Awareness check: only the first call is returned, so look at the rest of the reply and warn on screen if the
-    #model wrote more tool calls that are being ignored. This changes nothing about what runs; it just makes it visible.
-    ignored = count_tool_calls(text[start + end:], allowed_names)
-    if ignored:
-        print(f"Warning: the reply contained {ignored} more tool call(s) after the first. Only the first will run.")
-
-    return candidate
-
+    decoder = json.JSONDecoder()
+    found = []
+    pos = 0
+    while True:
+        start = text.find("{", pos)
+        if start == -1:
+            return found
+        try:
+            data, end = decoder.raw_decode(text[start:])
+        except json.JSONDecodeError:
+            pos = start + 1        #not JSON here (e.g. a brace in prose); move one character on and keep looking
+            continue
+        candidate = _as_tool_call(data, allowed_names)
+        if candidate is not None:
+            found.append(candidate)
+        pos = start + end          #skip past the whole object so anything nested inside it is not counted
 
 # --- Model / agent configuration ---
 API_URL = os.environ.get("LLAMA_API_URL", "http://127.0.0.1:18080/v1/chat/completions") #Setting the model's variable
 MAX_ITERATIONS = 6     # max model<->tool round-trips allowed within a single turn
+MAX_CALLS_PER_REPLY = 5  # most tool calls run from one model reply; each one past it gets an error naming it
 MAX_MESSAGES = 20      # trim the history once it grows beyond this many messages
 KEEP_RECENT = 10       # when trimming, how many of the most recent messages to keep
 # run_turn starts its reply with this when the model server can't be reached. The REPL checks for it
@@ -442,7 +421,7 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
         Always a string the caller can print: the model's final answer, an
         error notice, or a truncation notice if the iteration cap is reached.
 
-    Reads module-level config: API_URL, MAX_ITERATIONS, MAX_MESSAGES, KEEP_RECENT.
+    Reads module-level config: API_URL, MAX_ITERATIONS, MAX_CALLS_PER_REPLY, MAX_MESSAGES, KEEP_RECENT.
     """
     # Calls that returned an error during this turn, stored as (tool name, arguments as sorted JSON).
     # Created here, outside the loop, so it covers every round of this turn and resets on the next one.
@@ -481,9 +460,9 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
                     f"({payload['max_tokens']}). Ask for a shorter answer or raise the limit.]")
 
         # Figure out which tools the model wants to call. Prefer the structured
-        # `tool_calls` field; fall back to parsing one call out of free-form text.
-        # Either way we end up with `pending`: a list of (call_id, name, args).
-        # call_id is None on the text path, which has no ids.
+        # `tool_calls` field; fall back to parsing every call out of free-form text.
+        # Either way we end up with `pending`: a list of (call_id, name, args), in the
+        # order the model wrote them. call_id is None on the text path, which has no ids.
         pending = []
 
         if calls:
@@ -491,22 +470,26 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
                 fn = call.get("function", {})
                 pending.append((call.get("id"), fn.get("name"), fn.get("arguments", {})))
         else:
-            tool_call = extract_tool_call(content, allowed_names)
-            if tool_call:
+            for tool_call in extract_tool_calls(content, allowed_names):
                 pending.append((None, tool_call.get("name"), tool_call.get("arguments", {})))
-
 
         if pending:
             # Record the assistant's request in the history first.
             # Structured path: keep every call, so each result below has a call to
-            # answer. Text path: the call is already inside `content`.
+            # answer. Text path: the calls are already inside `content`.
             assistant_entry = {"role": "assistant", "content": content}
             if calls:
                 assistant_entry["tool_calls"] = calls
             messages.append(assistant_entry)
 
-            # Run every requested tool, in order, and answer each one.
-            for call_id, func_name, func_args in pending:
+            # Answer every requested call, in order, so each one gets exactly one result; on the text path the
+            # results are matched to the calls by that order. Two things stop a call from running:
+            #   - the cap: only the first MAX_CALLS_PER_REPLY calls in a reply run, on either path;
+            #   - a refusal: once a call is refused, the rest of the reply is not attempted, so the user is
+            #     asked at most once per reply and the model can re-plan.
+            # A call stopped either way gets an error that names it, so the model knows exactly what did not run.
+            refused = None    # name of the refused call, once a call in this reply has been refused
+            for n, (call_id, func_name, func_args) in enumerate(pending, start=1):
                 # Handle stringified arguments (common in OpenAI payloads)
                 if isinstance(func_args, str):
                     try:
@@ -520,10 +503,27 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
                 # sort_keys=True makes {"a": 1, "b": 2} and {"b": 2, "a": 1} produce the same text, so key
                 # order can't make a repeat look new. default=str stops unusual argument values from crashing it.
                 signature = (func_name, json.dumps(func_args, sort_keys=True, default=str))
+                # A call stopped by the cap or by a refusal never ran, so it must not be remembered as failed
+                # below: that would block the model from sending it again in a later reply.
+                skipped = False
 
+                # Over the cap: answer it without running it, naming the call so the model can send it again.
+                if n > MAX_CALLS_PER_REPLY:
+                    tool_result = {"error": f"Not run: {func_name} {_show(func_args)} was call {n} of {len(pending)} "
+                                            f"in this reply, and only the first {MAX_CALLS_PER_REPLY} calls in a reply "
+                                            "are run. Call it again in a later reply if you still need it."}
+                    print(f"Warning: over the {MAX_CALLS_PER_REPLY}-call cap, not run: {func_name} (call {n} of {len(pending)})")
+                    skipped = True
+                # An earlier call in this reply was refused: don't attempt the rest, and don't ask the user again.
+                elif refused is not None:
+                    tool_result = {"error": f"Not attempted: {func_name} {_show(func_args)} was call {n} of "
+                                            f"{len(pending)} in this reply, and an earlier call ({refused}) was "
+                                            "refused, so the rest of the reply was not run."}
+                    print(f"Warning: not attempted after a refusal: {func_name} (call {n} of {len(pending)})")
+                    skipped = True
                 # If this exact call already failed this turn, don't send it again: it would fail the same way
                 # and waste one of the MAX_ITERATIONS rounds. Tell the model instead, and skip approval too.
-                if signature in failed_calls:
+                elif signature in failed_calls:
                     tool_result = {"error": "This exact call already failed earlier in this turn. Do not repeat it; "
                                             "try a different approach or explain the problem to the user."}
                     print(f"Warning: repeated failing call to {func_name} blocked")
@@ -535,6 +535,7 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
                         tool_result = mcp_call_tool(sid, func_name, func_args)
                     else:
                         tool_result = {"error": f"Action not permitted ({why}). Do not retry; tell the user."}
+                        refused = func_name    # every later call in this reply is now skipped, without asking
                 else:
                     tool_result = {"error": f"Tool '{func_name}' not found in registry."}
                     print(f"Warning: {tool_result['error']}")
@@ -542,8 +543,9 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
                 print(f"[Iteration {i+1}] Tool result: {json.dumps(tool_result)[:200]}")
 
                 # Remember failed calls so an exact repeat later in this turn is caught by the check above.
-                # isinstance guards against a tool that returns something other than a dict.
-                if isinstance(tool_result, dict) and "error" in tool_result:
+                # isinstance guards against a tool that returns something other than a dict. Skipped calls
+                # never ran, so they are left out.
+                if not skipped and isinstance(tool_result, dict) and "error" in tool_result:
                     failed_calls.add(signature)
 
                 # Feed the tool output back so the model can use it on the next round.
