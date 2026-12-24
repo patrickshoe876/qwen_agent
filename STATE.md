@@ -181,8 +181,16 @@ An AWQ-derived file of the same model is kept as a known-degraded control.
 
 - Rebuild the image after editing server.py or agent.py — both are baked in at
   build time; only the model file and sandbox are live mounts.
-- `podman pod stop qwen-agent` before `podman pod rm -f qwen-agent` (rootless
-  netns error otherwise).
+- Measurement runs follow runs/PROTOCOL.md: setup check, baseline, run,
+  capture, teardown, raw report.
+- Capture agent-loop stdout to runs/<run_id>.txt before removing a pod
+  (`podman logs qwen-agent-agent-loop > runs/<run_id>.txt 2>&1`). Removing the
+  pod deletes the only copy; neither evidence log holds stdout.
+- Teardown is a bare `podman pod rm -f qwen-agent`, run twice as separate
+  commands: the first exits 125 with a rootless netns error, the second exits
+  0. `podman pod stop` first does not avoid it — it throws the same error and
+  short-circuits an `&&`. This corrects the earlier advice to stop first,
+  which five teardowns up to 2026-12-24 contradicted.
 - Check `podman ps` and nvidia-smi for containers holding VRAM before starting
   the model.
 - evidence/mcp/ and evidence/loop/ must both exist (hostPath type: Directory) and

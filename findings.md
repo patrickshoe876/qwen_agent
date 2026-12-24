@@ -301,12 +301,28 @@ batching measurement exactly. Counts from stdout.
 This does NOT establish the decoy as the cause. Arm C changed two variables
 at once: line 3's content and the file's length. Run `d59a4531` (12-23
 00:24Z) read `notes.txt` with the decoy line present in a three-line
-`hello.txt`, so length is not ruled out.
-Cause is open pending Arm D: `hello.txt` restored to four lines with line 3
-replaced by text of similar length carrying no claim about another file (for
-example "Checked notes.txt on 2026-12-22."), changing content alone. If it
-still skips `notes.txt`, the decoy's content is irrelevant; if it reads it,
-the claim is isolated as the cause.
+`hello.txt`, so length is not ruled out. Arm D, below, separates the two by
+changing line 3's content alone.
+Arm D (`hello.txt` restored to four lines and 97 bytes, line 3 replaced with
+"Line 3 was checked against notes.txt on 2026-12-22 at 17:26" — same length
+and position, naming `notes.txt` but asserting nothing about its contents;
+run `68d25792`, 17:11Z): the model read `notes.txt` at iteration 4 and hit
+MAX_ITERATIONS at six iterations with no answer. Ten discard events (4, 3,
+2, 1 at iterations 2 to 5). Counts from stdout.
+With length and line count held constant against Arms A and B, changing only
+line 3's content flips the behaviour from skip to read. Within this
+configuration the content assertion is the cause: not the file's length, and
+not merely naming another file, since Arm D names `notes.txt` and reads it
+anyway.
+Necessary but not sufficient. Run `d59a4531` (12-23 00:24Z) had the
+assertion present in a three-line `hello.txt` and read `notes.txt` anyway,
+so the assertion alone does not produce the skip; something about the
+surrounding configuration also matters. Unresolved.
+The skip is what bought Arms A and B their answer. Every run that reads
+`notes.txt` (C, D, `d59a4531`) takes six iterations and returns nothing;
+both runs that skip it finish in five and answer. The discard pattern shows
+the same: C and D decrement 4, 3, 2, 1 while A and B go 4, 3, 1, and the
+missing step is the `notes.txt` read leaving the plan.
 Not part of this comparison: `d43c9037` (16:17Z) made one `list_directory`
 and nothing further — aborted start. The pod was torn down about ten
 seconds after launch while the loop was mid-request, so qwen-serve was
