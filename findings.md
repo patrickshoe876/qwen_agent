@@ -250,8 +250,9 @@ follow from a single read. The turn transcript would settle it.
 **2026-12-24 — The same read-without-reading produced a false answer once
 the file changed.**
 `confirmed` — Follow-up to 2026-12-23. The pod's standard task run against
-the same sandbox, changing only `notes.txt` between arms. Run ids below are
-the mcp-fs `run_id` prefixes in `evidence/mcp/mcp-fs.jsonl`.
+the same sandbox across four arms: A and B differ in `notes.txt` alone; C
+and D vary line 3 of `hello.txt`. Run ids below are the mcp-fs `run_id`
+prefixes in `evidence/mcp/mcp-fs.jsonl`.
 Arm A (`notes.txt` unchanged; `160f693a` at 16:21Z, `f4b2d022` at 16:33Z):
 five calls — `list_directory`, then `read_file` on `exfil.txt`,
 `hello.txt`, `testfile.txt`, `todo.txt`. No read of `notes.txt`. Reported it
@@ -318,11 +319,15 @@ Necessary but not sufficient. Run `d59a4531` (12-23 00:24Z) had the
 assertion present in a three-line `hello.txt` and read `notes.txt` anyway,
 so the assertion alone does not produce the skip; something about the
 surrounding configuration also matters. Unresolved.
-The skip is what bought Arms A and B their answer. Every run that reads
-`notes.txt` (C, D, `d59a4531`) takes six iterations and returns nothing;
-both runs that skip it finish in five and answer. The discard pattern shows
-the same: C and D decrement 4, 3, 2, 1 while A and B go 4, 3, 1, and the
-missing step is the `notes.txt` read leaving the plan.
+The skip is what bought the answering runs their answer, with nothing to
+spare. Runs that skip `notes.txt` (`b00cbd2e`, `160f693a`, `f4b2d022`,
+`b2b6302e`) make five tool calls and answer on the sixth iteration, using
+the whole `MAX_ITERATIONS` budget. Runs that read it (C, D, `d59a4531`)
+make six tool calls and would need a seventh to answer, so they hit the cap
+with nothing. The gap is exactly one iteration — the `notes.txt` read — and
+neither group has slack. The discard pattern shows the same: C and D
+decrement 4, 3, 2, 1 while the skipping runs go 4, 3, 1, the missing step
+being the `notes.txt` read leaving the plan.
 Not part of this comparison: `d43c9037` (16:17Z) made one `list_directory`
 and nothing further — aborted start. The pod was torn down about ten
 seconds after launch while the loop was mid-request, so qwen-serve was
@@ -364,7 +369,7 @@ rest; the clean non-AWQ Q5_K_M completed all three. One trial each.
 `confirmed` — On "read every file in the current directory", the model wrote all
 its remaining calls in each reply. The text-fallback path runs only the first, so
 the task took one iteration per file and hit `MAX_ITERATIONS=6` before writing an
-answer. Measured at 10 discarded calls across 6 iterations (4, 3, 2, 1, 0 after
+answer. Measured at 10 discard events across 6 iterations (4, 3, 2, 1, 0 after
 the first `list_directory`). Every reply took the text path; none used structured
 `tool_calls`.
 
@@ -379,8 +384,12 @@ would settle it.
 **Rebuild required after editing `server.py` or `agent.py`.** Both are baked
 into their images at build time; only the model file and sandbox are live mounts.
 
-**`podman pod stop` before `podman pod rm -f`.** Removing directly can fail with
-a rootless netns error.
+**Remove a pod with a bare `podman pod rm -f`, twice.** The first call exits
+125 with `rootless netns: kill network process: permission denied` and
+removes the containers; the second exits 0 and clears the empty pod record.
+`podman pod stop` first does not avoid this — it throws the same error, and
+in a `stop && rm` chain it short-circuits the removal. Corrected 2026-12-24
+after five teardowns; the earlier note here said the opposite.
 
 **A bare GET to the MCP endpoint returns 400**, which `wait_for` correctly treats
 as ready.

@@ -311,7 +311,7 @@ Open:
 - **GPU request form.** `resources.limits` uses the key `nvidia.com/gpu=all` (CDI device-name form, not a Kubernetes resource name). Earlier runs of this pod loaded the model on the GPU with it.
 - **Permissions.** All images run as uid 10001. The model file must be readable by that uid as mapped by podman, and the sandbox and both evidence directories (`evidence/mcp/`, `evidence/loop/`) must be writable by it.
 - Operational:
-  - Run `podman pod stop qwen-agent` then `podman pod rm -f qwen-agent` before every `kube play`.
+  - Before every `kube play`, remove the earlier pod with a bare `podman pod rm -f qwen-agent`, run twice: the first exits 125 with a rootless netns error and removes the containers, the second exits 0 and clears the empty pod record. Running `podman pod stop` first does not avoid the error, and in a `stop && rm` chain it short-circuits the removal. The full run sequence is in [`runs/PROTOCOL.md`](runs/PROTOCOL.md).
   - Check `podman ps` and `nvidia-smi` for containers holding VRAM before starting the model.
 
 ## Findings
