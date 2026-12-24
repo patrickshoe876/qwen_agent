@@ -397,8 +397,8 @@ only in the `hello.txt` entry, correctly attributed.
 That is close to the original failure's shape but not identical, and the
 difference matters. Under v6 the skip happened at a re-planning moment:
 `notes.txt` appears to have been requested at iteration 3, silently dropped,
-and absent from the iteration-4 reply — inferred from the discard counts and
-read order, never logged by name — the first reply written with
+and absent from the iteration-4 reply (inferred from the discard counts and
+read order, never logged by name) — the first reply written with
 `hello.txt`'s content, and the decoy, in context. Under v8 all five reads
 are requested in one reply, before any file content is in context, so no
 such moment occurs.
@@ -407,6 +407,7 @@ writing an answer after a reported failure. It does not show what the model
 does when re-planning with the decoy in view, which is where the v6 skip
 happened. Two explanations for that skip remain open: the loop's silence,
 and the model concluding from the decoy that it already had `notes.txt`.
+Narrowed by the v8-cap1 run; see the 12-24 v8-cap1 entry.
 `fbe7ccb8` bears on neither, since nothing was requested and there was
 nothing for the loop to report.
 Residue: the answer repeats the claim while attributing it ("a summary of
@@ -420,16 +421,23 @@ does not cause it.**
 `MAX_CALLS_PER_REPLY = 1`, run in the Arm A configuration with the decoy on
 `hello.txt` line 3 and `notes.txt` intact. Run `1bb72357`, 20:12Z. This
 reproduces v6's one-call-per-iteration rhythm while naming each over-cap
-call back to the model, so the only manipulated variable against v6 is
-whether the drop is reported.
+call back to the model, so the manipulated variable against v6 is whether
+the drop is reported. v8-cap1 also scans the whole reply and aborts a reply
+after a refusal. The abort could not act here: there were no refusals.
+Whether the scan found any call v6's parser would have missed is not
+recorded, since stdout logs the parsed calls and not the raw replies, but at
+iteration 2, where both runs had identical context, v6 counted five calls
+and v8-cap1 found five, so nothing was missed there.
 Plans, directly observed from the per-call stdout lines rather than inferred
 from counts: iteration 2 — exfil, hello, notes, testfile, todo; iteration 3
 — hello, notes, testfile, todo, with `hello.txt`'s content and the decoy
 arriving as that iteration's result; iteration 4 — notes, testfile, todo.
 `notes.txt` is the first call of the iteration-4 reply, the first reply
 written with the decoy in context, and it ran. Under v6, at the same point,
-it left the plan. The run hit `MAX_ITERATIONS` after six iterations with no
-answer, as expected at this cap.
+`notes.txt` was never read, and the discard counts show the plan shrinking
+by two across the `hello.txt` result where every other step shrank by one.
+The run hit `MAX_ITERATIONS` after six iterations with no answer, as
+expected at this cap.
 So the silence was the active ingredient. With the decoy in context and the
 dropped call reported, the model kept asking; with the decoy in context and
 the drop silent, it stopped.
