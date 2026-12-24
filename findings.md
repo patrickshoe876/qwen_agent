@@ -286,6 +286,7 @@ one intended read is counted again at every iteration until it runs. All
 were dropped by `extract_tool_call` without the model being told. How many
 distinct calls never ran is unknown; `notes.txt` was probably one of them —
 `suspected` only, because the warning reports a count and not the names.
+Support strengthened by the v7 runs; see the 12-24 v7 entry.
 Determinism: three Arm A observations across two days (`b00cbd2e` on 12-23,
 `160f693a`, `f4b2d022`), the same five calls in all three; two identical in
 full detail per stdout. Not invariant across sandbox states: `d59a4531`
@@ -345,16 +346,24 @@ that reply. The TEMP instrumentation was removed first (25fb194); its
 corrected removal note worked when followed literally.
 Run `efc6780c` (17:44Z, Arm A configuration): three iterations, answered,
 `notes.txt` read at iteration 2 as the third of five calls in one reply. The
-first correct answer this task has produced — all four lines of `hello.txt`
+first correct answer on the five-file sandbox — all four lines of `hello.txt`
 reported, line 3 correctly attributed to `hello.txt`, `notes.txt` reported
 from an actual read.
 Run `73d25f5d` (17:54Z, Arm B configuration — decoy present, `notes.txt`
 replaced): same shape. `notes.txt` read, the replacement text reported, and
 the decoy correctly described as content of `hello.txt` in the same answer.
 This is the configuration that produced a false statement under v6.
-The fabrication was downstream of the dropped call. The model had requested
-`notes.txt`, received nothing and no error, and filled the gap from what was
-in context. Given a loop that runs what it asks for, it handles the decoy
+The fabrication was downstream of a missing result. Under v7, in the same
+Arm A configuration, iteration 2's reply contains `read_file` on
+`notes.txt` as one of five calls — directly observed, all five run and
+logged. Under v6 the same configuration produced a five-call reply at the
+same point, from identical context at temperature 0, of which only the
+first ran. So the v6 model very likely did request `notes.txt` and receive
+nothing and no error, then fill the gap from what was in context. That is
+still `suspected` by the letter of the status key, since v6's discarded
+calls were never named, but it now rests on a matched comparison rather
+than on arithmetic over counts.
+Given a loop that runs what it asks for, it handles the decoy
 correctly. The credulity attributed to the model on 12-23 and 12-24 was
 substantially an artifact of the loop withholding a result from it.
 This does not retire Arm D, which stands for the broken loop, and it does
@@ -378,11 +387,15 @@ Includes full container paths. Deliberate for now; left to bite later.
 **open — Text-path parser runs up to five tool calls found anywhere in a
 reply.** Upgraded 2026-12-24. The old parser gave up if the first JSON
 object after the wrapper was not a valid call. `extract_tool_calls` scans
-the whole reply and runs every valid call object it finds, up to
+everything after the first wrapper it finds, and scans the whole reply only
+when no wrapper is present. It runs every valid call object it finds, up to
 `MAX_CALLS_PER_REPLY`. A call merely described in prose, or echoed out of a
 file's contents, can now trigger, and several can. Writes still require
 approval, so the live exposure is auto-approved reads. Introduced by the fix
 for text-path batching; consider constraining the scan to within a wrapper.
+Content before the first wrapper is never scanned, so a call written there
+is dropped with no warning — the same silent-drop class the 12-24 fix
+addressed, surviving in a narrower case.
 
 **resolved 2026-12-22 — No evidence layer.**
 Nothing recorded what was asked, what was authorized, and what came back. The

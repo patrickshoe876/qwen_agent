@@ -120,10 +120,13 @@ The valuable output is findings.md, not the code. Highlights:
 - Error strings return raw str(e) to the model, including full container paths.
 - No argument validation against advertised tool schemas (allowed_names gates the
   NAME only).
-- Text-path parser runs up to five tool calls found anywhere in a reply after
-  the wrapper (upgraded 2026-12-24 by the batching fix). A call merely described
-  in prose, or echoed out of a file's contents, can trigger, and several can.
-  Writes still need approval, so the live exposure is auto-approved reads.
+- Text-path parser runs up to five tool calls found in a reply (upgraded
+  2026-12-24 by the batching fix). It scans everything after the first wrapper
+  it finds, and scans the whole reply only when no wrapper is present. A call
+  merely described in prose, or echoed out of a file's contents, can trigger,
+  and several can. Writes still need approval, so the live exposure is
+  auto-approved reads. Content before the first wrapper is never scanned, so a
+  call written there is dropped with no warning.
 - Authorization is not recorded server-side. The audit log has what was asked and
   what came back, but the approval decision lives only in agent.py's [audit] print.
 - Repeat-detection is per-signature; the model evades it by changing content by a
