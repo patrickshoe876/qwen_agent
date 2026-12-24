@@ -154,9 +154,6 @@ def mcp_call_tool(sid, name, args):
     except json.JSONDecodeError:
         return {"content": text}
 
-# lists the markers a model might put around a tool call written as plain text, so the parser can skip past them and find where the JSON begins.
-WRAPPERS = ["<tool_call>", "<tools>", "<function>", "```json", "```"]
-
 #Decide whether one parsed JSON value is a tool call for a real tool. Returns the call (a dict with "name" and
 #"arguments") or None. extract_tool_calls puts every JSON object it finds in a reply through this check.
 def _as_tool_call(data, allowed_names):
@@ -174,30 +171,24 @@ def _as_tool_call(data, allowed_names):
         return None
     return candidate
 
-#Find every tool call written as plain text in a reply, in the order the model wrote them. Strip the wrapper once,
-#then scan the rest: find a "{", read one JSON object, keep it if it is a call to a real tool, then carry on from
-#where that object ended. Returns a list of calls (each a dict with "name" and "arguments"); empty means none.
+#Find every tool call written as plain text in a reply, in the order the model wrote them. Scan the whole reply from
+#its first character: find a "{", read one JSON object, keep it if it is a call to a real tool, then carry on from
+#where that object ended. Wrappers such as <tools> or a code fence need no special handling: the scan passes over
+#them like any other text. Returns a list of calls (each a dict with "name" and "arguments"); empty means none.
 def extract_tool_calls(content: str, allowed_names: set[str]) -> list[dict]:
-    """Find and parse every tool call in text, tolerating various wrappers."""
+    """Find and parse every tool call in text, wherever it appears."""
     if not content:
         return []
-
-    # Strip any known wrapper prefix once; the scan below finds every call after it.
-    text = content
-    for w in WRAPPERS:
-        if w in text:
-            text = text.split(w, 1)[1]
-            break
 
     decoder = json.JSONDecoder()
     found = []
     pos = 0
     while True:
-        start = text.find("{", pos)
+        start = content.find("{", pos)
         if start == -1:
             return found
         try:
-            data, end = decoder.raw_decode(text[start:])
+            data, end = decoder.raw_decode(content[start:])
         except json.JSONDecodeError:
             pos = start + 1        #not JSON here (e.g. a brace in prose); move one character on and keep looking
             continue
