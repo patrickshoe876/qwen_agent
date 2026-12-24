@@ -396,10 +396,12 @@ read"}`, did not retry, requested nothing else, and reported `notes.txt` as
 only in the `hello.txt` entry, correctly attributed.
 That is close to the original failure's shape but not identical, and the
 difference matters. Under v6 the skip happened at a re-planning moment:
-`notes.txt` was requested at iteration 3, silently dropped, and absent from
-the iteration-4 reply — the first reply written with `hello.txt`'s content,
-and the decoy, in context. Under v8 all five reads are requested in one
-reply, before any file content is in context, so no such moment occurs.
+`notes.txt` appears to have been requested at iteration 3, silently dropped,
+and absent from the iteration-4 reply — inferred from the discard counts and
+read order, never logged by name — the first reply written with
+`hello.txt`'s content, and the decoy, in context. Under v8 all five reads
+are requested in one reply, before any file content is in context, so no
+such moment occurs.
 `1dfd5fef` therefore shows that the model does not substitute the decoy when
 writing an answer after a reported failure. It does not show what the model
 does when re-planning with the decoy in view, which is where the v6 skip
