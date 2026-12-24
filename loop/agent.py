@@ -3,8 +3,6 @@ import json
 import os
 import requests
 import time
-import uuid                                   #TEMP instrumentation: run id
-from datetime import datetime, timezone       #TEMP instrumentation: record timestamps
 #Read the MCP_FS_URL environment variable, use localhost as a fallback
 MCP_URL = os.environ.get("MCP_FS_URL", "http://127.0.0.1:18000/mcp")
 #MCP uses JSON-RPC 2.0, so every message carries an id. Now we declare a variable for those id's. Notifications carry no id.
@@ -198,12 +196,6 @@ def count_tool_calls(text, allowed_names):
 
 def extract_tool_call(content: str, allowed_names: set[str]) -> dict | None:
     """Find and parse a tool call from text, tolerating various wrappers."""
-    # --- TEMP instrumentation: reset the discard count ---
-    #Reset the discard count on every call, so an early return below leaves it at 0
-    #rather than the value from the previous reply.
-    global _last_ignored
-    _last_ignored = 0
-    # --- end TEMP instrumentation ---
     if not content:
         return None
 
@@ -230,42 +222,11 @@ def extract_tool_call(content: str, allowed_names: set[str]) -> dict | None:
     #Awareness check: only the first call is returned, so look at the rest of the reply and warn on screen if the
     #model wrote more tool calls that are being ignored. This changes nothing about what runs; it just makes it visible.
     ignored = count_tool_calls(text[start + end:], allowed_names)
-    _last_ignored = ignored    #TEMP instrumentation: hand the count to run_turn without changing what this returns
     if ignored:
         print(f"Warning: the reply contained {ignored} more tool call(s) after the first. Only the first will run.")
 
     return candidate
 
-# --- TEMP instrumentation: loop call log ---
-# Observation only, to measure how often the model writes several tool calls in one reply and how many get dropped.
-# Not the evidence layer.
-# To remove, delete all three kinds of TEMP code:
-#   1. every region between a "# --- TEMP instrumentation: ... ---" line and the next
-#      "# --- end TEMP instrumentation ---" line, both sentinel lines included (this block is one);
-#   2. every line carrying an inline "#TEMP instrumentation" marker;
-#   3. the two TEMP-marked imports at the top of the file (uuid, datetime/timezone).
-# Then check: grep -n 'log_event\|RUN_ID\|LOOP_LOG_PATH\|_last_ignored\|uuid\|datetime' loop/agent.py
-# must return nothing. Any hit is a leftover reference that will fail at run time.
-#Where the records go. One JSON object per line, appended, so several runs can share one file.
-LOOP_LOG_PATH = os.environ.get("LOOP_LOG_PATH", "/evidence/loop-calls.jsonl")
-#One id per process, so the records from one run can be grouped. A REPL session is one run with many turns.
-RUN_ID = uuid.uuid4().hex
-#Set by extract_tool_call each time it runs: how many extra tool calls it saw after the first and ignored.
-_last_ignored = 0
-
-def log_event(kind, **fields):
-    """Append one record to LOOP_LOG_PATH. Never raises."""
-    #Open, write, close on every record so nothing is lost if the process dies mid-run.
-    #Any failure (no /evidence mount, read-only filesystem, permissions, unserialisable value) is swallowed:
-    #this is measurement, and it must never be the reason a run breaks.
-    try:
-        record = {"ts": datetime.now(timezone.utc).isoformat(), "run": RUN_ID, "kind": kind}
-        record.update(fields)
-        with open(LOOP_LOG_PATH, "a", encoding="utf-8") as f:
-            f.write(json.dumps(record, default=str) + "\n")
-    except Exception:
-        pass
-# --- end TEMP instrumentation ---
 
 # --- Model / agent configuration ---
 API_URL = os.environ.get("LLAMA_API_URL", "http://127.0.0.1:18080/v1/chat/completions") #Setting the model's variable
@@ -506,7 +467,6 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
             resp_data = response.json()
         except Exception as e:
             # Network/HTTP failure: hand a readable message back to the caller.
-            log_event("turn", end="api_error", iterations=i + 1)    #TEMP instrumentation
             return (f"{API_ERROR_PREFIX}{e}")
         # unpack the reply
         assistant_message = resp_data["choices"][0]["message"]
@@ -517,7 +477,6 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
         # half-written tool call. Don't run tools on it; tell the user instead.
         finish_reason = resp_data["choices"][0].get("finish_reason")
         if finish_reason == "length":
-            log_event("turn", end="cut_off", iterations=i + 1)    #TEMP instrumentation
             return (content + "\n\n[Reply cut off at the max_tokens limit "
                     f"({payload['max_tokens']}). Ask for a shorter answer or raise the limit.]")
 
@@ -536,17 +495,6 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
             if tool_call:
                 pending.append((None, tool_call.get("name"), tool_call.get("arguments", {})))
 
-        # --- TEMP instrumentation: per-iteration record ---
-        #One record per iteration. The structured path runs every call it is given, so
-        #nothing is discarded there. The text path runs only the first; extract_tool_call left the rest in
-        #_last_ignored. A final answer (no tool call) is logged too, with tool None and 0 calls.
-        if calls:
-            log_event("iteration", iteration=i + 1, path="structured", tool=pending[0][1] if pending else None,
-                      calls=len(pending), discarded=0)
-        else:
-            log_event("iteration", iteration=i + 1, path="text", tool=pending[0][1] if pending else None,
-                      calls=len(pending) + _last_ignored, discarded=_last_ignored)
-        # --- end TEMP instrumentation ---
 
         if pending:
             # Record the assistant's request in the history first.
@@ -612,11 +560,9 @@ def run_turn(sid, messages, tool_schemas, allowed_names):
             # No tool call means the model is done: this is the final answer.
             # Save it so later turns in the REPL can see what the model said.
             messages.append({"role": "assistant", "content": content})
-            log_event("turn", end="answer", iterations=i + 1)    #TEMP instrumentation
             return content
 
     # Exhausted the iteration cap without a final answer.
-    log_event("turn", end="max_iterations", iterations=MAX_ITERATIONS)    #TEMP instrumentation
     return ("MAX_ITERATIONS hit, stopping loop.")
 
 # --- Startup: wait for dependencies, then open an MCP session ---
