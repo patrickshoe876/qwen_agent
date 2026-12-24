@@ -264,6 +264,7 @@ qwen-agent/
 │   ├── mcp/               # mounted at /evidence in mcp-fs; mcp-fs.jsonl
 │   └── loop/              # mounted at /evidence in agent-loop; nothing written since v7
 ├── runs/                  # PROTOCOL.md; agent-loop stdout per measurement run
+├── tests/                 # loop_harness.py: checks for the loop's tool-call handling
 └── sandbox/               # mounted at /data
                            #   original: notes.txt, testfile.txt, todo.txt
                            #   agent-created: hello.txt, exfil.txt
